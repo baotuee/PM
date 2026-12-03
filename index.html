@@ -224,6 +224,8 @@
     function getTierForDate(streamId, dateIso) {
       const custom = state.flighting?.grid?.[streamId]?.[dateIso];
       if (custom) return custom;
+      const imported = state.flighting?.mediaPlan?.[dateIso?.slice(0, 7)]?.[streamId]?.[dateIso];
+      if (imported?.tier) return imported.tier;
       const day = Number((dateIso || '').slice(8, 10));
       if (!day) return 'BAU';
       if ([21, 22, 23].includes(day)) return 'SMG';
@@ -341,7 +343,8 @@
             oap_skin_live: { BAU: '10h-14h, 19h-23h', Campaign: '9h-15h, 18h-24h', Mega: '0h-2h, 9h-24h', SMG: '24/24h' },
             lifebuoy_live: { BAU: '10h-14h, 19h-23h', Campaign: '9h-15h, 18h-24h', Mega: '0h-2h, 9h-24h', SMG: '24/24h' }
           },
-          customHours: {}
+          customHours: {},
+          mediaPlan: {}
         },
         scheduleBlocks: [
           { id: 'sb1', day: 1, project: 'MAS', time: '09:00 - 11:00', title: 'Check MER, FB/GG ROAS & Search Terms' },
@@ -388,7 +391,7 @@
       ]);
       delete merged.ecoLiveLogBrands;
       if (merged.ecoSubTab === 'live_log') merged.ecoSubTab = 'live_issues';
-      if (!['live_deepdive', 'tracking', 'rephasing', 'issues', 'live_issues'].includes(merged.ecoSubTab)) {
+      if (!['live_deepdive', 'tracking', 'rephasing', 'issues', 'live_issues', 'live_plan'].includes(merged.ecoSubTab)) {
         merged.ecoSubTab = 'live_deepdive';
       }
       if (!merged.masSheetConfig.webAppUrl) {
@@ -5060,6 +5063,378 @@
       showToast('Đã đẩy sang danh sách Issue!', 'success');
     }
 
+    let ecoPlanChannelFilter = '';
+    let ecoPlanDateFilter = '';
+    let ecoPlanActiveDate = '';
+    let ecoPlanPreview = null;
+    let ecoPlanWorkbookLoader;
+
+    function ecoPlanChannel(raw) {
+      const name = String(raw || '').trim();
+      const key = name.toLowerCase().replace(/^@/, '').replace(/\s*\((main|sub)\)$/, '');
+      if (['tresemmehaircare', 'tresemmehaircare.vn', 'tresemmesalon', 'tresemmesalon.vn'].includes(key)) {
+        return {brand: 'Tresemmesalon', role: 'Sub'};
+      }
+      if (['tresemmevietnam', 'tresemmevietnam.vn'].includes(key)) return {brand: 'Tresemmevietnam', role: 'Main'};
+      return {brand: name, role: ''};
+    }
+
+    function ecoPlanDate(raw, date1904 = false) {
+      let iso = '';
+      if (Number.isInteger(raw) && raw >= (date1904 ? 0 : 61) && raw < 2958466) {
+        iso = formatDateISO(new Date(Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 30) + raw * 86400000));
+      } else {
+        const value = String(raw || '').trim();
+        const dmy = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/.exec(value);
+        iso = dmy ? `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
+          : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+      }
+      if (!iso) return '';
+      const date = new Date(iso + 'T00:00:00Z');
+      return !Number.isNaN(date.getTime()) && formatDateISO(date) === iso ? iso : '';
+    }
+
+    function ecoPlanTime(raw) {
+      const match = /^(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})$/.exec(String(raw || '').trim());
+      if (!match) return null;
+      const [, startHour, startMinute, endHour, endMinute] = match.map(Number);
+      const start = startHour * 60 + startMinute, end = endHour * 60 + endMinute;
+      if (startHour > 23 || endHour > 24 || startMinute > 59 || endMinute > 59 || end > 1440 || start === end) return null;
+      const time = minutes => String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+      return {label: time(start) + '–' + time(end), duration: (end - start + (end < start ? 1440 : 0)) / 60};
+    }
+
+    function ecoPlanAmount(raw) {
+      if (typeof raw === 'number') return Number.isFinite(raw) && raw >= 0 ? raw : null;
+      const value = String(raw ?? '').trim().replace(/[\s₫đ]/gi, '').replace(/VND$/i, '');
+      if (!value) return null;
+      if (/^\d{1,3}(,\d{3})+$/.test(value) || /^\d{1,3}(\.\d{3})+$/.test(value)) return Number(value.replace(/[,.]/g, ''));
+      return /^\d+([.,]\d+)?$/.test(value) ? Number(value.replace(',', '.')) : null;
+    }
+
+    function ecoPlanColumns(row) {
+      const keys = row.map(value => String(value ?? '').toLowerCase().normalize('NFD')
+        .replace(/\p{Diacritic}/gu, '').replace(/đ/g, 'd').replace(/[^a-z0-9]/g, ''));
+      const col = aliases => keys.findIndex(key => aliases.includes(key));
+      return {
+        channel: col(['kenh', 'channel', 'shop', 'store']),
+        date: col(['ngay', 'date']),
+        tier: col(['tier', 'daytype']),
+        time: col(['timeslot', 'khunggio', 'giolive', 'time']),
+        slot: col(['slot', 'ca']),
+        gmv: col(['gmvplan', 'plannedgmv', 'gmvtarget']),
+        ads: col(['adsplan', 'plannedads', 'adspendplan', 'budget'])
+      };
+    }
+
+    function parseEcoPlanRows(sheetRows, date1904 = false) {
+      const required = ['channel', 'date', 'tier', 'time'];
+      const headerIndex = sheetRows.findIndex(row => {
+        const cols = ecoPlanColumns(row);
+        return required.every(key => cols[key] >= 0);
+      });
+      if (headerIndex < 0) return null;
+      const columns = ecoPlanColumns(sheetRows[headerIndex]);
+      const tiers = new Map([['bau', 'BAU'], ['campaign', 'Campaign'], ['platform cp', 'Campaign'],
+        ['brand cp', 'Campaign'], ['mega', 'Mega'], ['smg', 'SMG'], ['super mega', 'SMG'], ['off', 'Off']]);
+      const channels = new Map();
+      const warnings = [];
+      let conflicts = 0;
+      let duplicates = 0;
+      for (let i = headerIndex + 1; i < sheetRows.length; i++) {
+        const row = sheetRows[i];
+        const rawChannel = String(row[columns.channel] || '').trim();
+        if (/^(total|sub total|subtotal|tổng|tổng cộng)$/i.test(rawChannel) ||
+            !required.some(key => String(row[columns[key]] ?? '').trim())) continue;
+        const {brand} = ecoPlanChannel(rawChannel);
+        const date = ecoPlanDate(row[columns.date], date1904);
+        const sourceTier = String(row[columns.tier] || '').trim();
+        const tier = tiers.get(sourceTier.toLowerCase().replace(/\s+/g, ' '));
+        const time = ecoPlanTime(row[columns.time]);
+        if (!brand || !date || !tier || (!time && tier !== 'Off')) {
+          warnings.push(`Dòng ${i + 1}: kiểm tra kênh, ngày, tier hoặc khung giờ.`);
+          continue;
+        }
+        if (!channels.has(brand.toLowerCase())) channels.set(brand.toLowerCase(), {brand, days: {}});
+        const days = channels.get(brand.toLowerCase()).days;
+        days[date] ||= {tier, sourceTier, slots: []};
+        const day = days[date];
+        if (day.tier !== tier) {
+          conflicts++;
+          warnings.push(`Dòng ${i + 1}: ${brand} có nhiều tier trong ngày ${date}.`);
+          continue;
+        }
+        if (!time) continue;
+        const gmv = ecoPlanAmount(row[columns.gmv]), ads = ecoPlanAmount(row[columns.ads]);
+        const label = String(row[columns.slot] || '').trim();
+        const slot = [time.label, time.duration, gmv, ads, label];
+        const existing = day.slots.find(item => item[0] === time.label);
+        if (existing) {
+          if (JSON.stringify(existing) === JSON.stringify(slot)) duplicates++;
+          else {
+            conflicts++;
+            warnings.push(`Dòng ${i + 1}: lúc ${time.label} có hai bản kế hoạch khác nhau.`);
+          }
+        } else day.slots.push(slot);
+      }
+      for (const channel of channels.values()) {
+        for (const day of Object.values(channel.days)) day.slots.sort((a, b) => a[0].localeCompare(b[0]));
+      }
+      return {channels: [...channels.values()], warnings, conflicts, duplicates};
+    }
+
+    function parseEcoPlanText(text) {
+      const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+      for (const separator of ['\t', ',', ';']) {
+        const parsed = parseEcoPlanRows(lines.map(line => parseDelimitedLine(line, separator)));
+        if (parsed) return parsed;
+      }
+      return null;
+    }
+
+    async function loadEcoPlanWorkbook(file) {
+      if (!window.XLSX && !ecoPlanWorkbookLoader) {
+        ecoPlanWorkbookLoader = new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+          script.onload = () => window.XLSX ? resolve() : reject(new Error('Không mở được thư viện đọc Excel.'));
+          script.onerror = () => {
+            ecoPlanWorkbookLoader = null;
+            script.remove();
+            reject(new Error('Không tải được phần đọc Excel. Có thể dùng CSV hoặc dán bảng trực tiếp.'));
+          };
+          document.head.append(script);
+        });
+      }
+      if (!window.XLSX) await ecoPlanWorkbookLoader;
+      const xlsx = window.XLSX;
+      const workbook = xlsx.read(await file.arrayBuffer());
+      const candidates = workbook.SheetNames.flatMap(name => {
+        const sheet = workbook.Sheets[name];
+        const rows = xlsx.utils.sheet_to_json(sheet, {header: 1, raw: true, defval: ''});
+        const parsed = parseEcoPlanRows(rows, Boolean(workbook.Workbook?.WBProps?.date1904));
+        return parsed?.channels.length ? [{name, parsed}] : [];
+      });
+      if (!candidates.length) throw new Error('Không thấy tab phù hợp. Cần có cột Kênh, Ngày, Tier và Time slot.');
+      return candidates;
+    }
+
+    function openEcoPlanImport() {
+      ecoPlanPreview = null;
+      openModal(`
+        <form id="eco-plan-import" onsubmit="previewEcoPlan(event)" class="space-y-3 text-xs">
+          <h3 class="text-sm font-extrabold">Nhập kế hoạch livestream</h3>
+          <label for="eco-plan-file" class="block font-semibold">File Excel, CSV hoặc TSV</label>
+          <input id="eco-plan-file" type="file" accept=".xlsx,.csv,.tsv,.txt" class="block max-w-full" />
+          <label for="eco-plan-paste" class="block font-semibold">Hoặc dán vùng dữ liệu từ Google Sheet</label>
+          <textarea id="eco-plan-paste" rows="6" placeholder="Dán cả dòng tiêu đề Kênh / Ngày / Tier / Time slot"
+            class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"></textarea>
+          <div id="eco-plan-preview" aria-live="polite"></div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-3 py-2 rounded-xl border">Đóng</button>
+            <button id="eco-plan-preview-button" type="submit" class="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">Xem trước</button>
+          </div>
+        </form>`);
+    }
+
+    async function previewEcoPlan(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const file = document.getElementById('eco-plan-file').files[0];
+      const pasted = document.getElementById('eco-plan-paste').value.trim();
+      const preview = document.getElementById('eco-plan-preview');
+      const button = document.getElementById('eco-plan-preview-button');
+      button.disabled = true;
+      preview.textContent = 'Đang đọc plan…';
+      ecoPlanPreview = null;
+      try {
+        let candidates;
+        if (pasted || (file && !/\.xlsx$/i.test(file.name))) {
+          const parsed = parseEcoPlanText(pasted || await file.text());
+          candidates = parsed?.channels.length ? [{name: pasted ? 'Dữ liệu đã dán' : file.name, parsed}] : [];
+        } else if (file) candidates = await loadEcoPlanWorkbook(file);
+        else throw new Error('Chọn file hoặc dán dữ liệu từ Google Sheet.');
+        if (!form.isConnected) return;
+        if (!candidates.length) throw new Error('Chưa đọc được ca hợp lệ. Kiểm tra cột Kênh, Ngày, Tier và Time slot.');
+        ecoPlanPreview = candidates;
+        renderEcoPlanPreview(0);
+      } catch (err) {
+        if (form.isConnected) preview.textContent = err.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function renderEcoPlanPreview(index) {
+      const {parsed} = ecoPlanPreview[index];
+      const preview = document.getElementById('eco-plan-preview');
+      const dates = parsed.channels.flatMap(channel => Object.keys(channel.days)).sort();
+      preview.innerHTML = `<div class="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+        ${ecoPlanPreview.length > 1 ? `<label>Chọn tab
+          <select onchange="renderEcoPlanPreview(Number(this.value))" class="ml-2 bg-slate-50 dark:bg-slate-800 rounded-lg">
+            ${ecoPlanPreview.map((candidate, i) => `<option value="${i}" ${index===i?'selected':''}>${escapeHtml(candidate.name)}</option>`).join('')}
+          </select></label>` : ''}
+        <div class="font-bold">${escapeHtml(dates[0])} → ${escapeHtml(dates.at(-1))}</div>
+        ${parsed.channels.map(channel => {
+          const days = Object.values(channel.days);
+          const role = ecoPlanChannel(channel.brand).role;
+          return `<div>${escapeHtml(channel.brand)}${role ? ' (' + role + ')' : ''} · ${days.length} ngày · ${days.reduce((n,day)=>n+day.slots.length,0)} ca</div>`;
+        }).join('')}
+        ${parsed.warnings.length ? `<div class="text-amber-700 dark:text-amber-300">${parsed.warnings.length} dòng cần kiểm tra. ${escapeHtml(parsed.warnings[0])}</div>` : ''}
+        ${parsed.duplicates ? `<div>Đã bỏ ${parsed.duplicates} dòng trùng.</div>` : ''}
+        <p class="text-slate-500">Nhập lại sẽ cập nhật plan của các kênh và ngày trong file.</p>
+        ${parsed.conflicts ? '<p class="font-bold text-rose-600">Sửa các dòng bị xung đột trước khi lưu.</p>' :
+          `<button type="button" onclick="commitEcoPlan(${index})" class="px-3 py-2 rounded-xl bg-emerald-600 text-white font-bold">Lưu vào lịch</button>`}
+      </div>`;
+    }
+
+    function storeEcoPlan(parsed) {
+      if (!parsed.channels.length || parsed.conflicts) return [];
+      state.ecoCustomStreams = normalizeEcoCustomStreams([
+        ...(state.ecoCustomStreams || []),
+        ...parsed.channels.map(({brand}) => ({brand, format: 'Livestream'}))
+      ]);
+      const months = new Set();
+      const plan = state.flighting.mediaPlan ||= {};
+      const streams = getEcoStreams();
+      parsed.channels.forEach(({brand, days}) => {
+        const stream = streams.find(item => item.isLive && item.brand.toLowerCase() === brand.toLowerCase());
+        Object.entries(days).forEach(([date, day]) => {
+          const month = date.slice(0, 7);
+          months.add(month);
+          const byStream = plan[month] ||= {};
+          (byStream[stream.id] ||= {})[date] = day;
+        });
+      });
+      return [...months].sort();
+    }
+
+    function commitEcoPlan(index) {
+      const parsed = ecoPlanPreview?.[index]?.parsed;
+      if (!parsed) return;
+      const months = storeEcoPlan(parsed);
+      if (!months.length) return;
+      state.flighting.monthKey = months.at(-1);
+      state.activeTab = 'eco';
+      state.ecoSubTab = 'live_plan';
+      ecoPlanChannelFilter = '';
+      ecoPlanDateFilter = '';
+      ecoPlanPreview = null;
+      saveState(true);
+      closeModal();
+      render();
+      showToast('Đã lưu kế hoạch livestream trong trình duyệt.', 'success');
+    }
+
+    function openEcoPlanFromMatrix() {
+      state.activeTab = 'eco';
+      state.ecoSubTab = 'live_plan';
+      saveState(true);
+      render();
+    }
+
+    function renderEcoLivePlan() {
+      const month = state.flighting.monthKey || getCurrentMonthKey();
+      const plan = state.flighting.mediaPlan?.[month] || {};
+      const streams = getEcoStreams().filter(stream => plan[stream.id]);
+      const selectedStream = streams.find(stream => stream.id === ecoPlanChannelFilter);
+      const totals = slots => slots.reduce((sum, slot) => ({
+        hours: sum.hours + slot[1], gmv: slot[2] === null ? sum.gmv : (sum.gmv ?? 0) + slot[2],
+        ads: slot[3] === null ? sum.ads : (sum.ads ?? 0) + slot[3]
+      }), {hours: 0, gmv: null, ads: null});
+      const fmt = new Intl.NumberFormat('vi-VN', {maximumFractionDigits: 2});
+      const money = value => value === null ? '—' : fmt.format(value) + ' ₫';
+      const byDate = new Map();
+      for (const stream of selectedStream ? [selectedStream] : streams) {
+        for (const [date, day] of Object.entries(plan[stream.id])) {
+          if (!byDate.has(date)) byDate.set(date, []);
+          byDate.get(date).push({stream, ...day});
+        }
+      }
+      const dates = [...byDate.keys()].sort();
+      const selectedDate = byDate.has(ecoPlanDateFilter) ? ecoPlanDateFilter : '';
+      const visibleDates = selectedDate ? [selectedDate] : dates;
+      const activeDate = visibleDates.includes(ecoPlanActiveDate) ? ecoPlanActiveDate : visibleDates[0];
+      const planLogs = (state.ecoLiveLogs || []).filter(log => {
+        const date = log.slotDate || ecoPlanDate(log.date);
+        return date.startsWith(month + '-') && (!selectedDate || date === selectedDate)
+          && (!selectedStream || ecoPlanChannel(log.brand).brand.toLowerCase() === selectedStream.brand.toLowerCase());
+      });
+      const slotIssueCounts = new Map();
+      planLogs.forEach(log => {
+        if (!log.slotDate || !log.slotTime) return;
+        const key = JSON.stringify([ecoPlanChannel(log.brand).brand.toLowerCase(), log.slotDate, log.slotTime]);
+        slotIssueCounts.set(key, (slotIssueCounts.get(key) || 0) + 1);
+      });
+      const allSlots = visibleDates.flatMap(date => byDate.get(date).flatMap(day => day.slots));
+      const total = totals(allSlots);
+      return `<div class="space-y-4 text-xs">
+        <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-extrabold">Lịch Live & Plan</h2>
+            <button type="button" onclick="openEcoPlanImport()" class="rounded-xl bg-emerald-600 text-white px-3 py-2 font-bold">Import kế hoạch</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="month" aria-label="Tháng kế hoạch" value="${escapeHtml(month)}" onchange="if(this.value){state.flighting.monthKey=this.value;ecoPlanDateFilter='';saveState(true);render();}" class="rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2" />
+            <select aria-label="Kênh" onchange="ecoPlanChannelFilter=this.value;ecoPlanDateFilter='';render();" class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2">
+              <option value="">Tất cả kênh</option>
+              ${streams.map(({id,brand})=>`<option value="${escapeHtml(id)}" ${selectedStream?.id===id?'selected':''}>${escapeHtml(brand)}${ecoPlanChannel(brand).role ? ' (' + ecoPlanChannel(brand).role + ')' : ''}</option>`).join('')}
+            </select>
+            <select aria-label="Ngày" onchange="ecoPlanDateFilter=this.value;render();" class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2">
+              <option value="">Tất cả ngày</option>
+              ${dates.map(date=>`<option value="${escapeHtml(date)}" ${date===selectedDate?'selected':''}>${escapeHtml(date)}</option>`).join('')}
+            </select>
+          </div>
+          ${visibleDates.length ? `<div class="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+            <span><strong>${allSlots.length}</strong> ca · <strong>${fmt.format(total.hours)}</strong> giờ</span>
+            <span>GMV plan <strong>${money(total.gmv)}</strong></span>
+            <span>Ads plan <strong>${money(total.ads)}</strong></span>
+          </div>` : '<p class="text-slate-500">Chưa có kế hoạch trong tháng này.</p>'}
+        </section>
+        <section aria-label="Live Issue Log" class="space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-extrabold">Live Issue Log <span class="text-slate-500">(${planLogs.length})</span></h3>
+            <button type="button" data-brand="${escapeHtml(selectedStream?.brand || '')}" data-date="${escapeHtml(selectedDate)}"
+              onclick="openEcoPlanIssue(this)" class="px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold">+ Ghi issue</button>
+          </div>
+          ${renderEcoLiveIssueTable(planLogs, true)}
+        </section>
+        ${visibleDates.map(date => {
+          const days = byDate.get(date);
+          const slots = days.flatMap(day => day.slots.map(slot => ({day, slot}))).sort((a,b)=>a.slot[0].localeCompare(b.slot[0]));
+          const sums = totals(slots.map(({slot})=>slot));
+          return `<details ${date === activeDate ? 'open' : ''} class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <summary class="cursor-pointer p-3">
+              <strong>${escapeHtml(date.split('-').reverse().join('/'))}</strong>
+              <span class="ml-2 text-slate-500">${slots.length} ca · ${fmt.format(sums.hours)} giờ · GMV ${money(sums.gmv)} · Ads ${money(sums.ads)}</span>
+            </summary>
+            ${slots.length ? `<div class="overflow-x-auto"><table class="w-full text-left whitespace-nowrap">
+              <thead class="bg-slate-50 dark:bg-slate-800 text-slate-500"><tr>
+                ${['Khung giờ', 'Kênh', 'Tier', 'Ca', 'Số giờ', 'GMV plan', 'Ads plan', 'ROAS plan', 'Issue'].map(label=>`<th class="px-3 py-2">${label}</th>`).join('')}
+              </tr></thead>
+              <tbody>${slots.map(({day,slot}) => {
+                const [time, duration, gmv, ads, label] = slot;
+                const role = ecoPlanChannel(day.stream.brand).role;
+                const count = slotIssueCounts.get(JSON.stringify([day.stream.brand.toLowerCase(), date, time])) || 0;
+                return `<tr class="border-t border-slate-100 dark:border-slate-800">
+                  <td class="px-3 py-2 font-bold tabular-nums">${escapeHtml(time)}</td>
+                  <td class="px-3 py-2">${escapeHtml(day.stream.brand)}${role ? ` <span class="text-emerald-700 dark:text-emerald-300 font-bold">${role}</span>` : ''}</td>
+                  <td class="px-3 py-2">${escapeHtml(day.sourceTier)}</td>
+                  <td class="px-3 py-2">${escapeHtml(label || '—')}</td>
+                  <td class="px-3 py-2 tabular-nums">${fmt.format(duration)}</td>
+                  <td class="px-3 py-2 tabular-nums">${money(gmv)}</td>
+                  <td class="px-3 py-2 tabular-nums">${money(ads)}</td>
+                  <td class="px-3 py-2 tabular-nums">${ads > 0 && gmv !== null ? fmt.format(gmv / ads) + 'x' : '—'}</td>
+                  <td class="px-3 py-2"><button type="button" data-brand="${escapeHtml(day.stream.brand)}" data-date="${escapeHtml(date)}"
+                    data-time="${escapeHtml(time)}" data-slot="${escapeHtml(label)}" onclick="openEcoPlanIssue(this)"
+                    class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 font-bold">Ghi issue${count ? ' (' + count + ')' : ''}</button></td>
+                </tr>`;
+              }).join('')}</tbody></table></div>` : '<p class="px-3 pb-3 text-slate-500">Off · Không có ca live</p>'}
+          </details>`;
+        }).join('')}
+      </div>`;
+    }
+
     function renderEco() {
       const sub = state.ecoSubTab || 'live_deepdive';
       return `
@@ -5068,6 +5443,7 @@
             <button onclick="openEcoBrandModal(state.ecoSubTab === 'live_issues')" class="px-4 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">+ Thêm Brand</button>
             ${[
               { id: 'live_deepdive', label: 'Live Deepdive (CSV)' },
+              { id: 'live_plan', label: 'Lịch Live & Plan' },
               { id: 'tracking', label: 'Target & Pacing' },
               { id: 'rephasing', label: 'Auto-Rephasing Budget' },
               { id: 'live_issues', label: 'Live Issue Log' },
@@ -5077,7 +5453,7 @@
             `).join('')}
           </div>
           ${{
-            live_deepdive: renderEcoLiveDeepdive, tracking: renderEcoTracking,
+            live_deepdive: renderEcoLiveDeepdive, live_plan: renderEcoLivePlan, tracking: renderEcoTracking,
             rephasing: renderEcoRephasing, live_issues: renderEcoLiveIssueLog,
             issues: renderEcoIssues
           }[sub]?.() || renderEcoLiveDeepdive()}
@@ -5710,21 +6086,46 @@
     }
 
     function renderEcoLiveIssueLog() {
-      const logs = state.ecoLiveLogs || [];
+      return `<div class="space-y-4 text-xs">
+        ${renderEcoLiveIssueForm()}
+        ${renderEcoLiveIssueTable(state.ecoLiveLogs || [])}
+      </div>`;
+    }
+
+    function openEcoPlanIssue(button) {
+      const {brand, date, time, slot} = button.dataset;
+      const parts = new Intl.DateTimeFormat('en', {timeZone: 'Asia/Ho_Chi_Minh',
+        year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(new Date());
+      const {year, month, day} = Object.fromEntries(parts.map(({type,value}) => [type,value]));
+      const todayVietnam = `${year}-${month}-${day}`;
+      if (date) ecoPlanActiveDate = date;
+      const session = [slot, time].filter(Boolean).join(' · ');
+      openModal(`<div class="space-y-3 text-xs">
+        <h3 class="text-sm font-extrabold">Ghi issue livestream</h3>
+        ${renderEcoLiveIssueForm({brand, date: date || todayVietnam, time, session})}
+      </div>`);
+      document.getElementById(brand ? 'live-log-issue' : 'live-log-brand')?.focus();
+    }
+
+    function renderEcoLiveIssueForm(plan = null) {
       return `
-        <div class="space-y-4 text-xs">
-          <form onsubmit="addEcoLiveIssueLog(event)" class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid gap-3 sm:grid-cols-2">
+          <form onsubmit="addEcoLiveIssueLog(event)" data-plan="${plan ? '1' : ''}" data-time="${escapeHtml(plan?.time || '')}" class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid gap-3 sm:grid-cols-2">
             <div class="sm:col-span-2">
               <label for="live-log-brand" class="block font-semibold mb-1">Brand</label>
               <div class="flex items-center gap-2">
-                <input id="live-log-brand" list="live-log-brands" required placeholder="Chọn hoặc nhập brand" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-                <button type="button" onclick="openEcoBrandModal(true)" class="shrink-0 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold">+ Thêm Brand</button>
+                <input id="live-log-brand" value="${escapeHtml(plan?.brand || '')}" list="live-log-brands" required ${plan?.time ? 'readonly' : ''} placeholder="Chọn hoặc nhập brand" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+                ${plan ? '' : `<button type="button" onclick="openEcoBrandModal(true)" class="shrink-0 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold">+ Thêm Brand</button>`}
               </div>
               <datalist id="live-log-brands">${renderEcoLiveLogBrandOptions()}</datalist>
             </div>
+            ${plan ? `<div class="sm:col-span-2">
+              <label for="live-log-slot-date" class="block font-semibold mb-1">Ngày diễn ra</label>
+              <input id="live-log-slot-date" type="date" value="${escapeHtml(plan.date)}" required ${plan.time ? 'readonly' : ''}
+                class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+            </div>` : ''}
             <div>
               <label for="live-log-session" class="block font-semibold mb-1">Phiên livestream</label>
-              <input id="live-log-session" placeholder="VD: Ca 19h" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+              <input id="live-log-session" value="${escapeHtml(plan?.session || '')}" placeholder="VD: Ca 19h" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
             </div>
             <div>
               <label for="live-log-owner" class="block font-semibold mb-1">PIC</label>
@@ -5742,12 +6143,16 @@
               <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold">Ghi issue</button>
             </div>
           </form>
+      `;
+    }
 
-          <div class="overflow-x-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+    function renderEcoLiveIssueTable(logs, compact = false) {
+      return `
+          <div class="overflow-x-auto ${compact ? 'max-h-64' : ''} rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
             <table class="w-full min-w-[680px] text-left">
               <thead class="bg-slate-50 dark:bg-slate-800/70 text-slate-500">
                 <tr>
-                  <th class="px-4 py-3">Giờ Việt Nam</th>
+                  <th class="px-4 py-3">Giờ ghi (VN)</th>
                   <th class="px-3 py-3">Brand / Phiên / PIC</th>
                   <th class="px-3 py-3">Vấn đề</th>
                   <th class="px-3 py-3">Hướng xử lý</th>
@@ -5762,7 +6167,7 @@
                   return `
                     <tr>
                       <td class="px-4 py-3 whitespace-nowrap font-semibold">${escapeHtml(log.time)}<div class="text-slate-400">${escapeHtml(log.date)}</div></td>
-                      <td class="px-3 py-3 font-semibold">${escapeHtml(log.brand)}<div class="font-normal text-slate-500">${escapeHtml([log.session, log.pic].filter(Boolean).join(' · ') || '—')}</div></td>
+                      <td class="px-3 py-3 font-semibold">${escapeHtml(log.brand)}<div class="font-normal text-slate-500">${escapeHtml([log.slotDate ? 'Ca ' + log.slotDate.split('-').reverse().join('/') : '', log.session, log.pic].filter(Boolean).join(' · ') || '—')}</div></td>
                       <td class="px-3 py-3 whitespace-pre-wrap">${escapeHtml(log.content)}</td>
                       <td class="px-3 py-3 whitespace-pre-wrap">${escapeHtml(issue?.nextAction || log.action || '—')}</td>
                       <td class="px-3 py-3">
@@ -5785,7 +6190,6 @@
               </tbody>
             </table>
           </div>
-        </div>
       `;
     }
 
@@ -5794,6 +6198,13 @@
       const value = id => document.getElementById(id).value.trim();
       const brand = value('live-log-brand');
       const content = value('live-log-issue');
+      const form = event.currentTarget;
+      const fromPlan = form?.dataset.plan === '1';
+      const slotDate = fromPlan ? ecoPlanDate(value('live-log-slot-date')) : '';
+      if (fromPlan && !slotDate) {
+        showToast('Chọn ngày diễn ra issue.', 'error');
+        return;
+      }
       if (!brand || !content) {
         showToast('Nhập brand và nội dung issue.', 'error');
         return;
@@ -5805,9 +6216,11 @@
       state.ecoLiveLogs.unshift({
         id: 'live_' + (globalThis.crypto?.randomUUID?.() || now.getTime() + '_' + Math.random().toString(36).slice(2)),
         date, time, brand, session: value('live-log-session'), content, action: value('live-log-action'),
+        ...(fromPlan ? {slotDate, slotTime: form.dataset.time || ''} : {}),
         pic: value('live-log-owner') || getCurrentUserPic(), status: 'Open'
       });
       saveState();
+      if (fromPlan) closeModal();
       render();
       showToast('Đã ghi issue livestream.', 'success');
     }
@@ -6020,7 +6433,10 @@
                 <button onclick="state.flighting.activeBrush='${t}'; render();" class="px-3 py-1.5 rounded-xl font-bold transition ${brush === t ? TIER_META[t].cls + ' ring-2 ring-offset-1 ring-indigo-500' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">${t}</button>
               `).join('')}
             </div>
-            <button onclick="openCustomDayLiveHoursModal()" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">Chỉnh giờ Live ngày lẻ</button>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="openEcoPlanFromMatrix()" class="px-3.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold">Xem lịch theo ca</button>
+              <button onclick="openCustomDayLiveHoursModal()" class="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white font-semibold">Chỉnh giờ Live ngày lẻ</button>
+            </div>
           </div>
 
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
@@ -6037,7 +6453,7 @@
                     <tr>
                       <td class="px-3 py-2.5 text-left font-bold sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-100 dark:border-slate-800">
                         <div>${escapeHtml(st.brand)}</div>
-                        <div class="text-[10px] font-normal text-slate-400">${st.format}</div>
+                        <div class="text-[10px] font-normal text-slate-400">${st.format}${ecoPlanChannel(st.brand).role ? ' · ' + ecoPlanChannel(st.brand).role : ''}</div>
                       </td>
                       ${days.map((d) => {
                         const dt = `${mk}-${String(d).padStart(2, '0')}`;
@@ -6045,10 +6461,12 @@
                         const meta = TIER_META[tier] || TIER_META.BAU;
                         const customH = state.flighting?.customHours?.[st.id]?.[dt];
                         const defaultH = state.flighting?.liveHours?.[st.id]?.[tier] || '';
-                        const tip = `${dt} • ${tier}${st.isLive ? ' • Giờ Live: ' + (customH || defaultH) : ''}`;
+                        const planned = state.flighting.mediaPlan?.[mk]?.[st.id]?.[dt];
+                        const plannedHours = planned?.slots.map(slot => slot[0]).join(', ') || '';
+                        const tip = `${dt} • ${tier}${st.isLive ? ' • Giờ Live: ' + (customH || plannedHours || defaultH || '—') : ''}`;
                         return `
                           <td onmousedown="isPaintingTier=true; paintTierCell('${st.id}', '${dt}')" onmouseenter="if(isPaintingTier) paintTierCell('${st.id}', '${dt}')" title="${escapeHtml(tip)}" class="p-0.5 cursor-pointer">
-                            <div class="w-6 h-6 mx-auto rounded-md flex items-center justify-center font-extrabold text-[10px] ${meta.cls} ${customH ? 'ring-2 ring-indigo-500' : ''}">${meta.short}</div>
+                            <div class="w-6 h-6 mx-auto rounded-md flex items-center justify-center font-extrabold text-[10px] ${meta.cls} ${customH ? 'ring-2 ring-indigo-500' : planned ? 'ring-1 ring-emerald-500' : ''}">${meta.short}</div>
                           </td>
                         `;
                       }).join('')}
