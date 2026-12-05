@@ -31,6 +31,64 @@
       z-index: 20;
       box-shadow: 0 4px 10px rgb(15 23 42 / 0.06);
     }
+    .mas-campaign-matrix { container: campaign-matrix / inline-size; }
+    .mas-campaign-matrix table { table-layout: fixed; width: 100%; }
+    .mas-campaign-matrix th, .mas-campaign-matrix td {
+      padding-inline: 0.5rem;
+      overflow-wrap: anywhere;
+    }
+    .mas-campaign-matrix th button { white-space: normal; text-align: inherit; }
+    .mas-campaign-matrix th button span { flex-shrink: 0; }
+    .mas-campaign-matrix .matrix-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 0.25rem;
+    }
+    @container campaign-matrix (max-width: 680px) {
+      .mas-campaign-matrix table, .mas-campaign-matrix thead, .mas-campaign-matrix tbody { display: block; }
+      .mas-campaign-matrix colgroup { display: none; }
+      .mas-campaign-matrix thead tr { display: flex; flex-wrap: wrap; }
+      .mas-campaign-matrix tbody tr {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr));
+      }
+      .mas-campaign-matrix .matrix-campaign,
+      .mas-campaign-matrix .matrix-actions-cell,
+      .mas-campaign-matrix .matrix-empty { grid-column: 1 / -1; }
+      .mas-campaign-matrix .matrix-metric::before {
+        content: attr(data-metric);
+        display: block;
+        font-size: 0.625rem;
+      }
+    }
+    .fb-campaign-drawer {
+      position: fixed;
+      inset: 0 0 0 auto;
+      margin: 0;
+      width: min(100%, 62rem);
+      max-width: none;
+      height: 100dvh;
+      max-height: none;
+      padding: 0;
+      overflow: hidden;
+    }
+    .fb-campaign-drawer::backdrop { background: rgb(15 23 42 / 0.45); }
+    .fb-drawer-shell { display: flex; flex-direction: column; height: 100%; }
+    .fb-drawer-shell > header { flex-shrink: 0; }
+    .fb-drawer-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .fb-drawer-donut { -webkit-mask: radial-gradient(farthest-side, transparent 64%, #000 65%); mask: radial-gradient(farthest-side, transparent 64%, #000 65%); }
+    .fb-drawer-share-row[data-fb-active="true"] { background: rgb(99 102 241 / 0.14); }
+    .fb-drawer-share-row { display: grid; grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr)); align-items: center; gap: 0.6rem; }
+    @media (max-width: 620px) {
+      .fb-drawer-share-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .fb-drawer-share-row > :first-child { grid-column: 1 / -1; }
+    }
+    .fb-demo-overview { container-type: inline-size; }
+    .fb-demo-grid { display: grid; gap: 0.75rem; }
+    @container (min-width: 780px) {
+      .fb-demo-grid { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: start; }
+    }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased">
@@ -1859,21 +1917,282 @@
     };
     let execDailyChartInstance = null;
 
+    let execInsightPeriod = 'selected';
+
+    function execShiftDay(day, amount) {
+      const date = new Date(day + 'T00:00:00Z');
+      date.setUTCDate(date.getUTCDate() + amount);
+      return date.toISOString().slice(0,10);
+    }
+
+    function execInsightWindows(from,to,today,compareMode) {
+      if (!getAdsComparisonBounds(from,to,'PREV').prevFrom) return {};
+      const anchor = to < today ? to : execShiftDay(today,-1);
+      const monthStart = anchor.slice(0,7) + '-01';
+      const previousMonth = getAdsComparisonBounds(monthStart,anchor,'MOM');
+      const comparableDays = Number(previousMonth.prevTo.slice(-2));
+      const wowStart = execShiftDay(anchor,-6);
+      return {
+        selected:{label:'Kỳ đang xem',current:[from,to],
+          previous:Object.values(getAdsComparisonBounds(from,to,compareMode))},
+        dod:{label:'DoD',current:[anchor,anchor],previous:[execShiftDay(anchor,-1),execShiftDay(anchor,-1)]},
+        wow:{label:'WoW',current:[wowStart,anchor],previous:[execShiftDay(wowStart,-7),execShiftDay(wowStart,-1)]},
+        mom:{label:'MoM',current:[monthStart,execShiftDay(monthStart,comparableDays-1)],
+          previous:[previousMonth.prevFrom,previousMonth.prevTo]}
+      };
+    }
+
+    function execMetricNumber(value) {
+      return /^(?:|—|–|-|n\/a)$/i.test(String(value ?? '').trim()) ? null : parseCsvNumber(value);
+    }
+
+    function execAggregatePeriods(rows, range) {
+      const keys = {online:25, shop:11, orders:12, fbSpend:1, fbImp:2, fbClicks:3, fbOrders:4, fbGmv:5,
+        ggSpend:6, ggImp:7, ggClicks:8, ggOrders:9, ggGmv:10};
+      const known = Object.fromEntries(Object.keys(keys).map(key=>[key,0]));
+      const totals = {...known};
+      const days = new Map();
+      rows.forEach(row => {
+        const day = normalizeDateToISO(row[0]);
+        if (day && day>=range[0] && day<=range[1]) days.set(day,row);
+      });
+      const expected = Math.round((Date.parse(range[1])-Date.parse(range[0]))/86400000)+1;
+      days.forEach(row => {
+        for (const [key,i] of Object.entries(keys)) {
+          const value = execMetricNumber(row[i]);
+          if (value !== null) {
+            known[key]++;
+            totals[key] += value;
+          }
+        }
+      });
+      for (const key of Object.keys(keys)) if (known[key] !== expected) totals[key] = null;
+      totals.spend = totals.fbSpend === null || totals.ggSpend === null ? null : totals.fbSpend + totals.ggSpend;
+      totals.mer = adsRatio(totals.online,totals.spend);
+      return {totals, days:days.size, expected};
+    }
+
+    function execChannelMetrics(source, totals) {
+      return {spend:totals[source+'Spend'],imp:totals[source+'Imp'],clicks:totals[source+'Clicks'],
+        orders:totals[source+'Orders'],gmv:totals[source+'Gmv']};
+    }
+
+    function execGmvEffects(current, previous) {
+      // Walk the funnel once, swapping in current factors. The effects sum to the reported GMV change.
+      const factors = row => {
+        if (!['spend','imp','clicks','orders','gmv'].every(key => Number.isFinite(row[key]) && row[key] > 0)) return null;
+        return [row.spend,row.imp/row.spend,row.clicks/row.imp,row.orders/row.clicks,row.gmv/row.orders];
+      };
+      const before=factors(previous), after=factors(current);
+      if (!before || !after) return [];
+      const labels=['Spend','CPM','CTR','CVR','GMV / order'];
+      return labels.map((label,i) => ({
+        label, impact:(after[i]-before[i])*after.slice(0,i).reduce((a,b)=>a*b,1)*before.slice(i+1).reduce((a,b)=>a*b,1)
+      })).sort((a,b)=>Math.abs(b.impact)-Math.abs(a.impact));
+    }
+
+    function execDelta(current, previous) {
+      return Number.isFinite(current) && Number.isFinite(previous) ? current-previous : null;
+    }
+
+    function execRankedChanges(current, previous, direction) {
+      const keys=new Set([...current.keys(),...previous.keys()]);
+      return [...keys].flatMap(key => {
+        const now=current.get(key), prior=previous.get(key);
+        const change=execDelta(now ? now.gmv : 0, prior ? prior.gmv : 0);
+        return change!==null && Math.abs(change)>=0.01 ? [{...(now||prior),now,prior,change}] : [];
+      }).sort((a,b)=>direction ? direction*(b.change-a.change) : Math.abs(b.change)-Math.abs(a.change));
+    }
+
+    function execReportTotals(facts, range) {
+      const totals=new Map();
+      facts.forEach(row => {
+        if (row.date<range[0] || row.date>range[1]) return;
+        if (!totals.has(row.key)) totals.set(row.key,{key:row.key,name:row.name,type:row.type || '',gmv:null});
+        const item=totals.get(row.key);
+        for (const metric of ['gmv','spend','imp','clicks','orders']) {
+          if (Number.isFinite(row[metric])) item[metric]=(item[metric] ?? 0)+row[metric];
+        }
+      });
+      return totals;
+    }
+
+    function execReportCoversRange(facts, range) {
+      const days=new Set(facts.filter(row=>row.date>=range[0]&&row.date<=range[1]).map(row=>row.date));
+      return days.size === Math.round((Date.parse(range[1])-Date.parse(range[0]))/86400000)+1;
+    }
+
+    function execAudienceTotals(campaign, source, range) {
+      const totals=new Map();
+      const report=buildFbDrawerRows(campaign,source,range[0],range[1],false);
+      report.groups.forEach(row => {
+        const name=source==='FB_Ads_Audience' ? row.audience || 'Tệp chưa rõ'
+          : fbDemographicName(row.age,row.gender,'pair');
+        if (!totals.has(name)) totals.set(name,{name,gmv:null});
+        const item=totals.get(name);
+        if (row.hasReportedGmv) item.gmv=(item.gmv ?? 0)+row.gmv;
+      });
+      return totals;
+    }
+
+    function openExecInsightCampaign(button) {
+      const {channel, name, key, type, from, to} = button.dataset;
+      if (channel === 'fb') openFbCampaignDrawer(name,{dFrom:from,dTo:to});
+      else if (channel === 'gg') openGoogleCampaignDrawer(button,{dFrom:from,dTo:to});
+    }
+
+    function renderExecChannelInsight(channel, current, previous, period) {
+      const title=channel==='fb'?'Facebook Ads':'Google Ads';
+      const change=execDelta(current.gmv,previous.gmv);
+      const direction=Math.sign(change || 0);
+      const from=[period.current[0],period.previous[0]].sort()[0];
+      const to=[period.current[1],period.previous[1]].sort().at(-1);
+      const inside = day => day >= from && day <= to;
+      const table = tab => (state.masSheetConfig?.deepdive?.[tab] || []).slice(1);
+      const compare = (facts, limit=3,coverage=facts, matchingOnly=false) => {
+        if (![period.current,period.previous].every(range=>execReportCoversRange(coverage,range))) return null;
+        return execRankedChanges(execReportTotals(facts,period.current),execReportTotals(facts,period.previous),direction)
+          .filter(row=>!matchingOnly || !direction || Math.sign(row.change)===direction).slice(0,limit);
+      };
+      const fbRows=channel==='fb'?table('FB_Ads').flatMap(row=>{
+        if(!inside(normalizeDateToISO(row[0]))) return [];
+        const parsed=parsePlatformRow('FB_Ads',row);
+        return parsed ? [{date:parsed.dt,key:parsed.campName,name:parsed.campName,gmv:parsed.hasGmv?parsed.gmv:null,
+          ad:parsed.dimName,adSet:String(row[2]||'').trim(),spend:parsed.spend,imp:parsed.imp,clicks:parsed.clicks,orders:parsed.hasConv?parsed.conv:null}] : [];
+      }):[];
+      const fbCampaignRows=channel==='fb'?table('FB_Campaign_Daily').flatMap(row=>{
+        if(!inside(normalizeDateToISO(row[0]))) return [];
+        const parsed=parsePlatformRow('FB_Campaign_Daily',row);
+        return parsed ? [{date:parsed.dt,key:parsed.campName,name:parsed.campName,gmv:parsed.hasGmv?parsed.gmv:null,
+          spend:parsed.spend,imp:parsed.imp,clicks:parsed.clicks,orders:parsed.hasConv?parsed.conv:null}] : [];
+      }):[];
+      const ggRows=channel==='gg'?readGoogleDeepdive('GG_Deepdive_Campaign',from,to)
+        .map(row=>({date:row.date,key:row.campaignKey,name:row.campaign,type:row.type,spend:row.values[0],imp:row.values[1],clicks:row.values[2],orders:row.values[3],gmv:row.values[4]})):[];
+      const campaignRows=channel==='gg' ? ggRows :
+        [period.current,period.previous].every(range=>execReportCoversRange(fbCampaignRows,range)) ? fbCampaignRows : fbRows;
+      const campaigns=change===null?null:compare(campaignRows,3,campaignRows,true);
+      const lead=campaigns?.find(row=>!direction || Math.sign(row.change)===direction);
+      const signedMoney = amount => Number.isFinite(amount) ? (amount > 0 ? '+' : amount < 0 ? '−' : '') +
+        'A$' + Math.abs(amount).toLocaleString('en-AU',{maximumFractionDigits:2}) : '—';
+      const tag = amount => amount === null || amount === 0 ? 'text-slate-500'
+        : amount > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400';
+      const brief = (label, rows) => rows?.length ? `<div class="flex flex-wrap gap-x-2 text-xs">
+        <span class="text-slate-500 dark:text-slate-400">${label}</span>
+        <strong class="break-words">${escapeHtml(rows[0].name)}</strong>
+        <span class="font-semibold ${tag(rows[0].change)}">${signedMoney(rows[0].change)}</span>
+      </div>` : '';
+      const explain = (now,before) => {
+        const sign=Math.sign(execDelta(now?.gmv,before?.gmv) || 0);
+        if (!sign) return '';
+        const effects=execGmvEffects(now,before).filter(row=>Math.sign(row.impact)===sign && Math.abs(row.impact)>=0.01).slice(0,2);
+        if (effects.length) return 'Đóng góp ước tính vào GMV · ' +
+          effects.map(row=>row.label+' '+signedMoney(row.impact)).join(' · ');
+        if (Number.isFinite(now.orders) && Number.isFinite(before.orders) && now.orders!==before.orders) {
+          return 'Orders · '+formatFbDrawerMetric(before.orders,'orders')+' → '+formatFbDrawerMetric(now.orders,'orders');
+        }
+        return '';
+      };
+      const explanation=explain(current,previous);
+      let detail = '';
+      if (lead && channel==='fb') {
+        const ads=fbRows.filter(row=>row.key===lead.key).map(row=>({...row,
+          key:JSON.stringify([row.adSet,row.ad]),name:row.adSet ? row.ad+' · '+row.adSet : row.ad}));
+        detail += brief('Creative',compare(ads,1,fbRows,true));
+        for (const [source,label] of [['FB_Ads_Audience','Tệp'],['FB_Ads_Demo','Tuổi × giới']]) {
+          const coverage=table(source).map(row=>({date:normalizeDateToISO(row[0])}));
+          if (![period.current,period.previous].every(range=>execReportCoversRange(coverage,range))) continue;
+          detail+=brief(label,execRankedChanges(execAudienceTotals(lead.name,source,period.current),
+            execAudienceTotals(lead.name,source,period.previous),direction)
+            .filter(row=>!direction || Math.sign(row.change)===direction).slice(0,1));
+        }
+      } else if (lead) {
+        const search=lead.type==='SEARCH';
+        const groups=readGoogleDeepdive(search?'GG_Deepdive_Search_Ad':'GG_Deepdive_PMax_Group',from,to,lead.type);
+        const scoped=groups.filter(row=>row.campaignKey===lead.key);
+        const coverage=groups.map(row=>({date:row.date}));
+        detail+=brief(search?'Ad Group':'Asset Group',compare(scoped.map(row=>({date:row.date,key:row.groupKey,
+          name:row.group,gmv:row.values[4]})),1,coverage,true));
+        if (search) detail+=brief('Ad',compare(scoped.map(row=>({date:row.date,key:row.adKey,name:row.ad,gmv:row.values[4]})),1,coverage,true));
+      }
+      const format = (value, key) => formatFbDrawerMetric(value,key);
+      const rowDelta = (key,c,p) => execDelta(c,p)===null ? ''
+        : `<span class="ml-1">${renderAdsDelta(adsRelativeDelta(c,p),['cpm','cpc'].includes(key))}</span>`;
+      const rates=metrics=>({spend:metrics.spend,orders:metrics.orders,
+        cpm:adsRatio(metrics.spend,metrics.imp,1000),ctr:adsRatio(metrics.clicks,metrics.imp,100),
+        cvr:adsRatio(metrics.orders,metrics.clicks,100),roas:adsRatio(metrics.gmv,metrics.spend)});
+      const now=rates(current), prev=rates(previous);
+      return `<section class="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <h4 class="text-sm font-extrabold">${title}</h4>
+          <span class="text-xs font-bold ${tag(change)}">GMV kênh · ${signedMoney(change)}${rowDelta('gmv',current.gmv,previous.gmv)}</span>
+        </div>
+        <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          ${[['spend','Spend','spend'],['orders','Orders','orders'],['roas','ROAS','roas'],
+            ['cpm','CPM','spend'],['ctr','CTR','ctr'],['cvr','CVR','cvr']].map(([key,label,fmt])=>
+              `<div><div class="text-[10px] text-slate-500">${label}</div><strong>${format(now[key],fmt)}</strong>${rowDelta(key,now[key],prev[key])}</div>`).join('')}
+        </div>
+        ${explanation ? `<p class="rounded-lg bg-indigo-50 p-2 text-xs dark:bg-indigo-950/50">
+          ${explanation}
+        </p>` : ''}
+        ${campaigns?.length ? `<div class="space-y-1"><div class="font-bold">Campaign đóng góp biến động GMV</div>
+          ${campaigns.map(row=>`<div class="flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
+            <button type="button" data-channel="${channel}" data-name="${escapeHtml(row.name)}" data-key="${escapeHtml(row.key)}" data-type="${escapeHtml(row.type)}"
+              data-from="${period.current[0]}" data-to="${period.current[1]}" onclick="openExecInsightCampaign(this)"
+              class="min-w-0 break-words text-left font-semibold text-indigo-700 hover:underline dark:text-indigo-300">${escapeHtml(row.name)} ↗</button>
+            <span class="font-semibold ${tag(row.change)}">${signedMoney(row.change)}</span>
+            ${row.now && row.prior ? `<span class="w-full text-[11px] text-slate-500">${explain(row.now,row.prior)}</span>` : ''}
+          </div>`).join('')}
+        </div>` : `<p class="text-xs text-slate-500">${campaigns ? 'Chưa xác định được campaign đóng góp cùng chiều.' : 'Thiếu dữ liệu để đối chiếu campaign.'}</p>`}
+        ${detail ? `<div class="space-y-1 border-t border-slate-100 pt-2 dark:border-slate-700">
+          <div class="text-[11px] text-slate-500">${escapeHtml(lead.name)} · Theo từng breakdown</div>${detail}</div>` : ''}
+      </section>`;
+    }
+
+    function renderExecInsights(rows,from,to) {
+      const today=masSydneyToday();
+      const windows=execInsightWindows(from,to,today,execDashState.compareMode);
+      if (!Object.keys(windows).length) return '';
+      const formatRange=range=>range[0]===range[1]?range[0]:range.join(' → ');
+      const summaries=Object.entries(windows).map(([key,period])=>({key,...period,
+        now:execAggregatePeriods(rows,period.current),before:execAggregatePeriods(rows,period.previous)}));
+      const active=summaries.find(row=>row.key===execInsightPeriod)||summaries[0];
+      const current=active.now.totals, previous=active.before.totals;
+      const shopChange=execDelta(current.online,previous.online);
+      const trend=Math.abs(shopChange ?? 0)<0.01 ? 'đi ngang' : shopChange>0 ? 'tăng' : 'giảm';
+      const cells=[['online','GMV Online'],['spend','Paid Spend'],['mer','MER Online'],['fbGmv','FB GMV'],['ggGmv','Google GMV']];
+      return `<section aria-label="Nhận xét nhanh" class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div><h3 class="text-sm font-extrabold">Nhận xét nhanh</h3>
+          ${shopChange===null ? '<p class="mt-1 text-xs text-slate-500">Chưa đủ ngày để so sánh GMV Online trong kỳ này.</p>'
+            : `<p class="mt-1 text-xs">GMV Online <strong>${trend}</strong> ${renderAdsDelta(adsRelativeDelta(current.online,previous.online))}
+              <span class="text-slate-500 dark:text-slate-400"> · ${formatFbDrawerMetric(previous.online,'gmv')} → ${formatFbDrawerMetric(current.online,'gmv')}</span></p>`}
+        </div>
+        <div class="overflow-x-auto"><table class="w-full text-left text-xs">
+          <thead class="bg-slate-50 text-slate-500 dark:bg-slate-800"><tr>
+            <th scope="col" class="px-3 py-2">Kỳ so sánh</th>
+            ${cells.map(([,label])=>`<th scope="col" class="px-2 py-2 text-right">${label}</th>`).join('')}
+          </tr></thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${summaries.map(row=>`<tr class="${row.key===active.key?'bg-indigo-50/70 dark:bg-indigo-950/45':''}">
+            <th scope="row" class="px-3 py-2">
+              <button type="button" aria-pressed="${row.key===active.key}" onclick="execInsightPeriod='${row.key}';render()"
+                class="text-left font-bold text-indigo-700 hover:underline dark:text-indigo-300">${row.label} ↗</button>
+              <span class="block whitespace-nowrap text-[10px] font-normal text-slate-500">${formatRange(row.current)} / ${formatRange(row.previous)}</span>
+            </th>
+            ${cells.map(([key])=>`<td class="whitespace-nowrap px-2 py-2 text-right tabular-nums"><strong>${formatFbDrawerMetric(row.now.totals[key],key==='mer'?'roas':'gmv')}</strong>
+              <div>${renderAdsDelta(adsRelativeDelta(row.now.totals[key],row.before.totals[key]))}</div></td>`).join('')}
+          </tr>`).join('')}</tbody>
+        </table></div>
+        <p class="text-[11px] text-slate-500">WoW so 7 ngày đã chốt với 7 ngày trước. GMV kênh là số Meta và Google báo cáo.
+          ${active.current[1]>=today?' Ngày hôm nay chưa kết thúc theo giờ Sydney.':''}</p>
+        <div class="grid gap-3 lg:grid-cols-2">${['fb','gg'].map(channel=>
+          renderExecChannelInsight(channel,execChannelMetrics(channel,current),execChannelMetrics(channel,previous),active)).join('')}</div>
+      </section>`;
+    }
+
     function renderExecDashboardBreakByDay() {
       const aggRows = (state.masSheetConfig?.dailyAggRows || []).slice(1);
       const {dFrom, dTo} = getPlatformDateBounds(execDashState);
 
-      const daySpan = Math.max(1, Math.round((new Date(dTo) - new Date(dFrom)) / 86400000) + 1);
-      let prevFrom, prevTo;
-      if (execDashState.compareMode === 'MOM') {
-        const fObj = new Date(dFrom); fObj.setMonth(fObj.getMonth() - 1);
-        const tObj = new Date(dTo); tObj.setMonth(tObj.getMonth() - 1);
-        prevFrom = formatDateISO(fObj);
-        prevTo = formatDateISO(tObj);
-      } else {
-        prevTo = formatDateISO(new Date(new Date(dFrom).getTime() - 86400000));
-        prevFrom = formatDateISO(new Date(new Date(prevTo).getTime() - (daySpan - 1) * 86400000));
-      }
+      const {prevFrom, prevTo} = getAdsComparisonBounds(dFrom,dTo,execDashState.compareMode);
 
       const curDays = [];
       const prevTotals = { fbSpend: 0, fbGmv: 0, ggSpend: 0, ggGmv: 0, shopGmv: 0, onlineGmv: 0, orders: 0, sessions: 0, atc: 0, gaPurchases: 0 };
@@ -1891,14 +2210,15 @@
           shopGmv: parseCsvNumber(r[11]),
           orders: parseCsvNumber(r[12]),
           sessions: parseCsvNumber(r[20]),
-          atc: parseCsvNumber(r[22]),
+          atc: parseCsvNumber(r[21]),
           gaPurchases: parseCsvNumber(r[23]),
-          onlineGmv: parseCsvNumber(r[24])
+          onlineGmv: parseCsvNumber(r[25])
         };
         if (dt >= dFrom && dt <= dTo) {
           curDays.push(item);
           Object.keys(curTotals).forEach((k) => { curTotals[k] += item[k]; });
-        } else if (dt >= prevFrom && dt <= prevTo) {
+        }
+        if (dt >= prevFrom && dt <= prevTo) {
           Object.keys(prevTotals).forEach((k) => { prevTotals[k] += item[k]; });
         }
       });
@@ -1997,6 +2317,8 @@
               </select>
             </div>
           </div>
+
+          ${renderExecInsights(aggRows,dFrom,dTo)}
 
           <!-- BIỂU ĐỒ DOANH THU TOÀN SHOP + ONLINE STORE VS PAID ADS -->
           <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
@@ -2210,6 +2532,40 @@
       }
     };
     let platformDailyChartInstance = null;
+    let platformDailyView = 'revenue';
+    const PLATFORM_CHART_VIEWS = {
+      revenue: {label: 'Doanh thu & ROAS', caption: 'Spend, GMV và ROAS'},
+      efficiency: {label: 'CPM / CTR / CVR', caption: 'CPM, CTR và CVR'}
+    };
+
+    function renderPlatformTrendChart() {
+      return `<div id="platform-daily-view" class="space-y-3">
+        <div role="group" aria-label="Chỉ số biểu đồ theo ngày" class="flex flex-wrap gap-1">
+          ${Object.entries(PLATFORM_CHART_VIEWS).map(([key, view]) => `
+            <button type="button" data-trend-view="${key}" aria-pressed="${key === platformDailyView}"
+              onclick="setPlatformDailyView(this.dataset.trendView)"
+              class="rounded-lg px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 aria-pressed:bg-indigo-700 aria-pressed:text-white dark:aria-pressed:bg-indigo-500">
+              ${view.label}
+            </button>`).join('')}
+        </div>
+        <div class="relative h-56">
+          <canvas id="platform-daily-chart" role="img" aria-label="Hiệu suất theo ngày"></canvas>
+          <div id="platform-daily-empty" hidden class="absolute inset-0 content-center text-center text-sm text-slate-500">
+            Chưa đủ dữ liệu trong kỳ
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function setPlatformDailyView(view) {
+      if (view === platformDailyView || !Object.hasOwn(PLATFORM_CHART_VIEWS, view)) return;
+      platformDailyView = view;
+      const container = document.getElementById('platform-daily-view');
+      container?.querySelectorAll('[data-trend-view]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.trendView === view));
+      });
+      renderPlatformDailyChart();
+    }
 
     function getPlatformDateBounds(st) {
       const todayIso = masSydneyToday();
@@ -2279,7 +2635,18 @@
       return Object.fromEntries(Object.entries(now).map(([key, value]) => [key, adsRelativeDelta(value, prior[key])]));
     }
 
+    function normalizeFbDemoRow(row) {
+      const age = String(row[2] || '').trim(), gender = String(row[3] || '').trim();
+      if (!/^(?:\d{2}\s*-\s*\d{2}|\d{2}\+|unknown)$/i.test(age) ||
+          !/^(?:male|female|unknown|unspecified|all)$/i.test(gender)) return row;
+      const creative = String(row[4] || '');
+      const demographic = age + ' (' + gender + ')';
+      return [row[0], row[1], demographic, demographic + ' — ' + creative,
+        ...row.slice(5, 12), row[13], row[14], age, gender, creative, ...row.slice(15, 19)];
+    }
+
     function parsePlatformRow(source, r) {
+      if (source === 'FB_Ads_Demo') r = normalizeFbDemoRow(r);
       const dt = normalizeDateToISO(r[0]);
       if (!dt) return null;
       const isCampLevel = source === 'FB_Campaign_Daily';
@@ -2297,7 +2664,7 @@
       const dimName = isCampLevel
         ? campName
         : isDemo
-          ? `${r[2] || 'All'} → ${r[3] || '(Ad)'}`
+          ? `${r[15] || String(r[3] || '(Ad)').replace(`${r[2]} — `, '')} · ${r[2] || 'Chưa rõ tuổi/giới'}`
           : String(r[dimIdx] || r[1] || '(Unknown)').trim();
       const subMeta = isCampLevel
         ? 'Campaign Level (Ads Manager Exact)'
@@ -2313,7 +2680,9 @@
       const imp = parseCsvNumber(r[impIdx]);
       const clicks = parseCsvNumber(r[clickIdx]);
       const conv = parseCsvNumber(r[convIdx]);
+      const hasConv = !/^(?:|—|–|-|n\/a)$/i.test(String(r[convIdx] ?? '').trim());
       const gmv = parseCsvNumber(r[gmvIdx]);
+      const hasGmv = !/^(?:|—|–|-|n\/a)$/i.test(String(r[gmvIdx] ?? '').trim());
       const searchTerm = source === 'GG_Ads_Search_Term';
       const matchedKeyword = searchTerm ? String(r[13] || '').trim() : '';
       const keywordMatchType = searchTerm ? String(r[14] || '').trim() : '';
@@ -2325,8 +2694,802 @@
           ? JSON.stringify([campName, adGroup, dimName, matchedKeyword, keywordMatchType, termMatchType])
           : `${campName} ||| ${dimName}`;
 
-      return { dt, campName, dimName, subMeta, spend, imp, clicks, conv, gmv, groupKey,
+      return { dt, campName, dimName, subMeta, spend, imp, clicks, conv, hasConv, gmv, hasGmv, groupKey,
         adGroup, matchedKeyword, keywordMatchType, termMatchType };
+    }
+
+    const FB_DRAWER_REPORTS = {
+      FB_Ads: ['Creative', 'Creative'],
+      FB_Ads_Audience: ['Audience / LAL / Interest', 'Tệp × Vị trí'],
+      FB_Ads_Demo: ['Tuổi × Giới × Content', 'Tuổi × Giới × Creative'],
+      FB_Ads_Product: ['Catalog Product', 'Sản phẩm']
+    };
+    const FB_DRAWER_METRICS = {
+      spend: ['Spend', '$'], gmv: ['GMV', '$'], roas: ['ROAS', 'x'],
+      orders: ['Orders', ''], ctr: ['CTR', '%'], cvr: ['CVR', '%'], aov: ['AOV', '$']
+    };
+    const FB_DRAWER_OVERVIEW_METRICS = ['spend', 'gmv', 'roas'];
+    const FB_DRAWER_SLICE_COLORS = ['#4f46e5', '#059669', '#da7407', '#be185d',
+      '#0284c7', '#7c3aed', '#b84736', '#5c7514'];
+    let fbCampaignDrawer = null;
+    let fbCampaignDrawerChart = null;
+
+    function fbDrawerAudienceLookup(campaign) {
+      const [headers = [], ...rows] = state.masSheetConfig?.deepdive?.FB_Ads || [];
+      const adColumn = headers.indexOf('Ad ID');
+      const adSetColumn = headers.indexOf('Ad Set ID');
+      const groupColumn = headers.indexOf('Audience Group');
+      const labels = new Map();
+      for (const row of rows) {
+        const rowCampaign = String(row[1] || '').trim();
+        if (campaign !== 'ALL' && rowCampaign !== campaign) continue;
+        const group = String(row[groupColumn] || '').trim();
+        if (!group || /^\d+$/.test(group)) continue;
+        const day = normalizeDateToISO(row[0]);
+        for (const [column, kind] of [[adColumn, 'ad'], [adSetColumn, 'adSet']]) {
+          const id = String(row[column] || '').trim();
+          if (!id) continue;
+          const prefix = JSON.stringify([rowCampaign, kind, id]);
+          for (const key of [prefix + ':' + day, prefix]) {
+            if (!labels.has(key)) labels.set(key, group);
+            else if (labels.get(key) !== group) labels.set(key, '');
+          }
+        }
+      }
+      return (adId, adSetId, day, rowCampaign) => {
+        const ad = JSON.stringify([rowCampaign, 'ad', adId]);
+        const adSet = JSON.stringify([rowCampaign, 'adSet', adSetId]);
+        return labels.get(ad + ':' + day) || labels.get(adSet + ':' + day) ||
+          labels.get(ad) || labels.get(adSet) || '';
+      };
+    }
+
+    function buildFbDrawerRows(campaign, source, from, to, includeDays = true) {
+      const report = state.masSheetConfig?.deepdive?.[source] || [];
+      const columns = report[0] || [];
+      const field = (row, name) => String(row[columns.indexOf(name)] || '').trim();
+      const audienceLookup = source === 'FB_Ads_Audience' ? fbDrawerAudienceLookup(campaign) : null;
+      const allowPartial = source === 'FB_Ads_Demo';
+      const groups = new Map();
+      const days = new Map();
+      const accumulate = (map, key, name, note, row) => {
+        if (!map.has(key)) map.set(key, {key, name, note, spend: 0, gmv: 0, conv: 0, imp: 0, clicks: 0, allowPartial});
+        const metric = map.get(key);
+        for (const column of ['spend', 'gmv', 'conv', 'imp', 'clicks']) metric[column] += row[column];
+        metric.hasReportedGmv ||= row.hasGmv;
+        metric.hasReportedConv ||= row.hasConv;
+        if (row.spend > 0 || row.clicks > 0) {
+          metric.missingGmv ||= !row.hasGmv;
+          metric.missingConv ||= !row.hasConv;
+        }
+        return metric;
+      };
+      for (let i = 1; i < report.length; i++) {
+        const original = report[i];
+        if (campaign !== 'ALL' && String(original[1] || '').trim() !== campaign) continue;
+        const raw = allowPartial ? normalizeFbDemoRow(original) : original;
+        const row = parsePlatformRow(source, raw);
+        if (!row || row.dt < from || row.dt > to) continue;
+
+        let key = row.groupKey, name = row.dimName, note = '';
+        const dimensions = {campaign: row.campName};
+        if (source === 'FB_Ads') {
+          note = field(raw, 'Ad Set');
+          dimensions.adSet = note;
+        } else if (source === 'FB_Ads_Audience') {
+          const group = field(raw, 'Audience Group');
+          const placementValue = field(raw, 'Placement');
+          const creativeValue = field(raw, 'Creative');
+          // Some historical audience rows use the old layout under the newer headers.
+          const legacy = /^\d{10,}$/.test(group) && /^\d{10,}$/.test(creativeValue) &&
+            (!placementValue || /^\d+(?:\.\d+)?$/.test(placementValue));
+          const adId = field(raw, legacy ? 'Campaign ID' : 'Ad ID');
+          const adSetId = field(raw, legacy ? 'Account ID' : 'Ad Set ID');
+          name = (!legacy && group && !/^\d+$/.test(group) ? group : audienceLookup(adId, adSetId, row.dt, row.campName)) ||
+            'Chưa xác định tệp';
+          const placement = legacy || !placementValue ? String(raw[2] || '').trim() : placementValue;
+          const creative = legacy || !creativeValue ? String(raw[3] || '').trim() : creativeValue;
+          note = [placement, creative].filter(Boolean).join(' · ');
+          Object.assign(dimensions, {audience: name, placement, creative});
+          key = JSON.stringify([row.campName, name, placement, creative, name === 'Chưa xác định tệp' ? adSetId : '']);
+        } else if (source === 'FB_Ads_Demo') {
+          name = field(raw, 'Creative') || String(raw[3] || row.dimName);
+          note = String(raw[2] || '');
+          key = JSON.stringify([row.campName, name, note]);
+        }
+        const group = accumulate(groups, key, name, note, row);
+        if (allowPartial) Object.assign(dimensions, {age: field(raw, 'Age'), gender: field(raw, 'Gender')});
+        Object.assign(group, dimensions);
+        if (includeDays) {
+          group.days ||= new Map();
+          accumulate(group.days, row.dt, row.dt, '', row);
+          accumulate(days, row.dt, row.dt, '', row);
+        }
+      }
+      return {groups, days};
+    }
+
+    function fbDrawerMetric(row, key) {
+      const gmv = (row.allowPartial ? row.hasReportedGmv : !row.missingGmv) ? row.gmv : null;
+      const orders = (row.allowPartial ? row.hasReportedConv : !row.missingConv) ? row.conv : null;
+      return {
+        spend: row.spend, gmv, orders, roas: adsRatio(gmv, row.spend),
+        ctr: adsRatio(row.clicks, row.imp, 100), cvr: adsRatio(orders, row.clicks, 100),
+        aov: row.missingGmv || row.missingConv ? null : adsRatio(gmv, orders)
+      }[key];
+    }
+
+    function formatFbDrawerMetric(value, key) {
+      if (!Number.isFinite(value)) return '—';
+      const unit = FB_DRAWER_METRICS[key][1];
+      const number = value.toLocaleString('en-AU', {
+        minimumFractionDigits: unit === '$' ? 2 : 0, maximumFractionDigits: 2
+      });
+      return unit === '$' ? '$' + number : number + unit;
+    }
+
+    function openFbCampaignDrawer(campaign, period) {
+      if (!campaign) return;
+      const {dFrom: from, dTo: to} = period || getPlatformDateBounds(masPlatformDdState);
+      let panel = document.getElementById('fb-campaign-drawer');
+      if (!panel) {
+        panel = document.createElement('dialog');
+        panel.id = 'fb-campaign-drawer';
+        panel.className = 'fb-campaign-drawer bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100';
+        panel.setAttribute('aria-labelledby', 'fb-campaign-title');
+        panel.addEventListener('close', () => {
+          fbCampaignDrawerChart?.destroy();
+          fbCampaignDrawerChart = null;
+          const previousFocus = fbCampaignDrawer?.trigger;
+          fbCampaignDrawer = null;
+          if (previousFocus?.isConnected) previousFocus.focus({preventScroll: true});
+        });
+        panel.addEventListener('click', event => {
+          if (event.target === panel) panel.close();
+        });
+        document.body.appendChild(panel);
+      }
+      fbCampaignDrawer = {campaign, from, to, source: 'FB_Ads', view: 'day', metric: 'spend', dailyMetric: 'overview',
+        item: '', trigger: document.activeElement, data: new Map()};
+      renderFbCampaignDrawer();
+      if (!panel.open) panel.showModal();
+      panel.querySelector('[data-fb-drawer-close]')?.focus({preventScroll: true});
+    }
+
+    function setFbCampaignDrawerView(key) {
+      const drawer = fbCampaignDrawer;
+      if (!drawer) return;
+      if (key !== 'day' && !Object.hasOwn(FB_DRAWER_REPORTS, key)) return;
+      drawer.item = '';
+      drawer.view = key === 'day' ? 'day' : 'report';
+      if (key !== 'day') drawer.source = key;
+      renderFbCampaignDrawer('[data-fb-drawer-tab][aria-pressed="true"]');
+    }
+
+    function setFbCampaignDrawerMetric(key) {
+      const drawer = fbCampaignDrawer;
+      if (!drawer) return;
+      if (key !== 'overview' && !Object.hasOwn(FB_DRAWER_METRICS, key)) return;
+      if (drawer.view === 'day') drawer.dailyMetric = key;
+      else if (key !== 'overview') drawer.metric = key;
+      renderFbCampaignDrawer('#fb-drawer-metric');
+    }
+
+    function openFbDrawerItem(key) {
+      const drawer = fbCampaignDrawer;
+      if (!drawer?.data.get(drawer.source)?.groups.has(key)) return;
+      drawer.item = key;
+      drawer.view = 'day';
+      renderFbCampaignDrawer('#fb-drawer-content-heading');
+    }
+
+    function fbDonutGradient(segments, selected = null) {
+      if (!segments.length) return '';
+      return 'conic-gradient(' + segments.map(({index, color, start, end}) =>
+        (selected === null || selected === index ? color : color + '42') +
+          ' ' + start.toFixed(6) + '% ' + end.toFixed(6) + '%').join(',') + ')';
+    }
+
+    function trackFbDrawerSlice(event, chart) {
+      const bounds = chart.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      const x = 2 * (event.clientX - bounds.left) / bounds.width - 1;
+      const y = 2 * (event.clientY - bounds.top) / bounds.height - 1;
+      const radius = Math.hypot(x, y);
+      if (radius < 0.65 || radius > 1) {
+        setFbDrawerSlice(null);
+        return;
+      }
+      const angle = ((Math.atan2(x, -y) * 180 / Math.PI + 360) % 360) / 3.6;
+      const {segments} = JSON.parse(chart.dataset.fbDonut);
+      const slice = segments.find(segment => angle >= segment.start && angle < segment.end);
+      setFbDrawerSlice(slice?.index ?? null);
+    }
+
+    function setFbDrawerSlice(index) {
+      const panel = document.getElementById('fb-campaign-drawer');
+      const selected = index === null ? '' : String(index);
+      if (!panel || panel.dataset.fbActiveSlice === selected) return;
+      panel.dataset.fbActiveSlice = selected;
+      panel.querySelectorAll('[data-fb-donut]').forEach(chart => {
+        const {key, total, segments, amounts, empty} = JSON.parse(chart.dataset.fbDonut);
+        chart.querySelector('.fb-drawer-donut').style.backgroundImage = fbDonutGradient(segments, index);
+        const label = FB_DRAWER_METRICS[key][0];
+        const part = index === null ? null : (amounts[index] ?? null);
+        const showShare = part !== null && part.net !== null && total > 0;
+        const caption = part ? label + (showShare ? ' · ' + formatFbDrawerMetric(part.positive / total * 100, 'ctr') : '')
+          : total > 0 ? 'Tổng ' + label : empty;
+        const amount = part ? (part.net !== null ? part.positive : null) : total > 0 ? total : null;
+        chart.querySelector('[data-fb-donut-caption]').textContent = caption;
+        chart.querySelector('[data-fb-donut-amount]').textContent = part || amount !== null
+          ? formatFbDrawerMetric(amount, key) : '';
+      });
+      panel.querySelectorAll('[data-fb-slice-index]').forEach(row => {
+        row.dataset.fbActive = String(row.dataset.fbSliceIndex === selected);
+      });
+    }
+
+    function renderFbBreakdownDonuts(contents) {
+      const included = contents.slice(0, 8).map((row, index) => ({row, color: FB_DRAWER_SLICE_COLORS[index]}));
+      const remaining = contents.slice(8);
+      if (remaining.length) included.push({row: null, color: '#94a3b8'});
+      const keys = ['spend', 'gmv'];
+      const metrics = new Map(keys.map(key => {
+        const amounts = included.map(({row}) => {
+          const values = (row ? [row] : remaining).map(item => fbDrawerMetric(item, key)).filter(Number.isFinite);
+          return {
+            net: values.length ? values.reduce((sum, value) => sum + value, 0) : null,
+            positive: values.reduce((sum, value) => sum + Math.max(value, 0), 0)
+          };
+        });
+        return [key, {amounts, total: amounts.reduce((sum, entry) => sum + entry.positive, 0)}];
+      }));
+      const renderChart = key => {
+        const {amounts, total} = metrics.get(key);
+        const label = FB_DRAWER_METRICS[key][0];
+        const empty = amounts.some(entry => entry.net !== null) ? 'Chưa có giá trị dương' : 'Thiếu dữ liệu ' + label;
+        let cursor = 0;
+        const segments = total > 0 ? amounts.flatMap(({positive}, i) => {
+          if (!positive) return [];
+          const start = cursor;
+          cursor += positive / total * 100;
+          return [{index: i, color: included[i].color, start, end: cursor}];
+        }) : [];
+        return `<figure class="m-0 flex flex-col items-center rounded-xl border border-slate-200 p-2 sm:p-3 dark:border-slate-700">
+          <figcaption class="mb-1.5 text-xs font-bold">Tỷ trọng ${label}</figcaption>
+          <div class="relative aspect-square w-full max-w-[10.5rem]" role="img"
+            aria-label="${total > 0 ? label + ' ' + formatFbDrawerMetric(total, key) : empty}"
+            data-fb-donut="${escapeHtml(JSON.stringify({key, total, segments, amounts, empty}))}"
+            onpointermove="trackFbDrawerSlice(event, this)" onpointerleave="setFbDrawerSlice(null)">
+            <div aria-hidden="true" class="fb-drawer-donut absolute inset-0 rounded-full bg-slate-100 dark:bg-slate-800"
+              ${segments.length ? `style="background-image:${fbDonutGradient(segments)}"` : ''}></div>
+            <div aria-hidden="true" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
+              <span data-fb-donut-caption class="text-[10px] text-slate-500 dark:text-slate-400">${total > 0 ? 'Tổng ' + label : empty}</span>
+              <strong data-fb-donut-amount class="text-xs tabular-nums sm:text-sm">${total > 0 ? formatFbDrawerMetric(total, key) : ''}</strong>
+            </div>
+          </div>
+        </figure>`;
+      };
+      const hasNegative = contents.some(row => keys.some(key => fbDrawerMetric(row, key) < 0));
+      const incompleteGmv = contents.some(row => !Number.isFinite(fbDrawerMetric(row, 'gmv')));
+      return `<div class="space-y-3" aria-label="Tỷ trọng Spend và GMV">
+        <div class="grid grid-cols-2 gap-2 sm:gap-3">${keys.map(renderChart).join('')}</div>
+        ${hasNegative || incompleteGmv ? `<p class="text-[11px] text-slate-500 dark:text-slate-400">Tỷ trọng tính trên các giá trị dương có dữ liệu. Bảng vẫn hiện số âm và giá trị thiếu.</p>` : ''}
+        <div class="divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+          ${included.map(({row, color}, index) => {
+            const {net: spend} = metrics.get('spend').amounts[index];
+            const {net: gmv} = metrics.get('gmv').amounts[index];
+            const roas = row ? fbDrawerMetric(row, 'roas')
+              : remaining.every(item => Number.isFinite(fbDrawerMetric(item, 'gmv'))) ? adsRatio(gmv, spend) : null;
+            const name = row ? escapeHtml(row.name) : `Khác (${remaining.length} mục)`;
+            const caption = `<span class="min-w-0 break-words"><span class="mr-1 inline-block h-2.5 w-2.5 rounded-sm" style="background-color:${color}" aria-hidden="true"></span>
+              <strong>${name}</strong>${row?.note ? `<span class="block text-[11px] text-slate-500 dark:text-slate-400">${escapeHtml(row.note)}</span>` : ''}</span>`;
+            const amounts = keys.map(key => {
+              const {amounts, total} = metrics.get(key);
+              const {net, positive} = amounts[index];
+              const share = net !== null && total > 0 ? formatFbDrawerMetric(positive / total * 100, 'ctr') : '';
+              return `<span class="min-w-0 tabular-nums" data-fb-share-metric="${key}">
+                <span class="block text-[10px] text-slate-500 dark:text-slate-400">${FB_DRAWER_METRICS[key][0]}${share ? ' · ' + share : ''}</span>
+                <strong>${formatFbDrawerMetric(net, key)}</strong>
+              </span>`;
+            }).join('');
+            const detail = `${caption}${amounts}<span data-fb-share-metric="roas" class="tabular-nums">
+              <span class="block text-[10px] text-slate-500 dark:text-slate-400">ROAS</span><strong>${formatFbDrawerMetric(roas, 'roas')}</strong></span>`;
+            const interaction = `data-fb-slice-index="${index}" onpointerenter="setFbDrawerSlice(${index})"
+              onpointerleave="setFbDrawerSlice(null)" onfocus="setFbDrawerSlice(${index})" onblur="setFbDrawerSlice(null)"`;
+            return row
+              ? `<button type="button" data-fb-item="${escapeHtml(row.key)}" onclick="openFbDrawerItem(this.dataset.fbItem)"
+                ${interaction} class="fb-drawer-share-row w-full px-3 py-2 text-left text-xs">${detail}</button>`
+              : `<div ${interaction} tabindex="0" class="fb-drawer-share-row px-3 py-2 text-xs">${detail}</div>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }
+
+    const FB_OVERVIEW_MODES = {
+      FB_Ads: {dimensions: {ad: 'Theo tên ad', adSet: 'Theo ad set', campaign: 'Theo campaign'},
+        contribution: 'Đóng góp của ad set và campaign', chooser: 'Chọn nhóm', ranking: 'Creative trong nhóm'},
+      FB_Ads_Audience: {dimensions: {audience: 'Theo tệp', placement: 'Theo placement', audiencePlacement: 'Tệp × Placement'},
+        contribution: 'Đóng góp theo tệp và placement', chooser: 'Chọn tệp hoặc placement', ranking: 'Content trong nhóm'},
+      FB_Ads_Demo: {dimensions: {pair: 'Tuổi × Giới', age: 'Theo độ tuổi', gender: 'Theo giới tính'},
+        contribution: 'Đóng góp theo tệp', chooser: 'Chọn tệp', ranking: 'Content trong tệp'},
+      FB_Ads_Product: {dimensions: {campaign: 'Theo campaign', product: 'Theo sản phẩm'},
+        contribution: 'Đóng góp của sản phẩm và campaign', chooser: 'Chọn sản phẩm hoặc campaign', ranking: 'Hiệu suất sản phẩm'}
+    };
+    const FB_DEMO_RANKING = {gmv: 'GMV ghi nhận', roas: 'ROAS', orders: 'Orders', ctr: 'CTR', cvr: 'CVR', spend: 'Spend'};
+    const fbDemoOverviewState = {};
+
+    function fbDemographicName(age, gender, dimension) {
+      const ageLabel = String(age || 'Chưa rõ tuổi').replace(/-/g, '–');
+      const genderLabel = {male: 'Nam', female: 'Nữ'}[String(gender || '').toLowerCase()] || 'Chưa rõ giới';
+      return dimension === 'age' ? ageLabel : dimension === 'gender' ? genderLabel : ageLabel + ' · ' + genderLabel;
+    }
+
+    function groupFbDemographics(rows, dimension) {
+      return groupFbOverview(rows, 'FB_Ads_Demo', dimension);
+    }
+
+    function groupFbOverview(rows, source, dimension, includeTimeline = false) {
+      const segments = new Map();
+      const add = (target, row) => {
+        for (const key of ['spend', 'gmv', 'conv', 'imp', 'clicks']) target[key] = (target[key] || 0) + row[key];
+        for (const key of ['hasReportedGmv', 'hasReportedConv', 'missingGmv', 'missingConv']) target[key] ||= row[key];
+      };
+      const addWithTimeline = (target, row) => {
+        add(target, row);
+        if (!includeTimeline || !row.days) return;
+        target.days ||= new Map();
+        row.days.forEach((daily, day) => {
+          if (!target.days.has(day)) target.days.set(day, {name:day, allowPartial:true});
+          add(target.days.get(day), daily);
+        });
+      };
+      rows.forEach(row => {
+        const placement = row.placement || 'Placement chưa rõ';
+        const audience = row.audience || 'Tệp chưa rõ';
+        const labels = {ad: row.name, adSet: row.adSet || 'Ad set chưa rõ', campaign: row.campaign,
+          audience, placement, audiencePlacement: audience + ' · ' + placement, product: row.name};
+        const name = source === 'FB_Ads_Demo' ? fbDemographicName(row.age, row.gender, dimension) : labels[dimension];
+        const campaignScoped = dimension === 'adSet' || dimension === 'ad';
+        const idOfSegment = campaignScoped ? JSON.stringify([row.campaign, name]) : name;
+        if (!segments.has(idOfSegment)) segments.set(idOfSegment, {id:idOfSegment, name,
+          subtitle: campaignScoped ? row.campaign : '', allowPartial:true, contents:new Map()});
+        const segment = segments.get(idOfSegment);
+        addWithTimeline(segment, row);
+        const contentName = source === 'FB_Ads_Audience' ? (row.creative || row.name)
+          : dimension === 'ad' ? (row.adSet || 'Ad set chưa rõ')
+          : source === 'FB_Ads_Product' && dimension === 'product' ? row.campaign : row.name;
+        const id = JSON.stringify([row.campaign, contentName]);
+        if (!segment.contents.has(id)) {
+          segment.contents.set(id, {id, name:contentName, campaign:row.campaign, allowPartial:true});
+        }
+        addWithTimeline(segment.contents.get(id), row);
+      });
+      return [...segments.values()];
+    }
+
+    function fbOverviewRule(row) {
+      const orders = fbDrawerMetric(row, 'orders'), roas = fbDrawerMetric(row, 'roas');
+      if (row.missingGmv || row.missingConv || !Number.isFinite(orders) || (row.spend > 0 && !Number.isFinite(roas))) {
+        return {type:'MISSING', text:'Thiếu dữ liệu', cls:'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'};
+      }
+      if (!(row.spend > 0)) {
+        return {type:'MISSING', text:'Chưa có Spend', cls:'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'};
+      }
+      return performanceRuleBadge(row.spend, orders, roas, masPlatformDdState.rules);
+    }
+
+    function renderFbOverviewRule(row, showReason = false) {
+      const badge = fbOverviewRule(row);
+      return `<span data-fb-rule="${badge.type}" title="${escapeHtml(badge.text)}"
+        class="inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}">${escapeHtml(showReason || badge.type === 'MISSING' ? badge.text : badge.type)}</span>`;
+    }
+
+    function renderFbDemographicOverview(rows, scope, allCampaigns = false, source = 'FB_Ads_Demo', period = null) {
+      const dimensions = FB_OVERVIEW_MODES[source].dimensions;
+      const context = fbDemoOverviewState[scope] ||= {source, dimension:Object.keys(dimensions)[0], segment:'', metric:'gmv'};
+      context.rows = Array.from(rows);
+      context.allCampaigns = allCampaigns;
+      context.period = period;
+      context.main = scope.startsWith('main-');
+      context.ruleFilter = context.main ? masPlatformDdState.filter : (context.ruleFilter || 'ALL');
+      return `<section class="fb-demo-overview" data-fb-demo-scope="${scope}" aria-label="Overview content theo tuổi và giới">
+        ${renderFbDemographicBody(context)}
+      </section>`;
+    }
+
+    function setFbDemographicOption(control, key, value) {
+      const panel = control.closest('[data-fb-demo-scope]');
+      const context = fbDemoOverviewState[panel?.dataset.fbDemoScope];
+      if (!context) return;
+      if (key === 'dimension') {
+        if (!Object.hasOwn(FB_OVERVIEW_MODES[context.source].dimensions, value)) return;
+        context.segment = '';
+      } else if (key === 'metric' && !Object.hasOwn(FB_DEMO_RANKING, value)) return;
+      else if (key === 'ruleFilter' && !['ALL','SCALE','CUT','TEST'].includes(value)) return;
+      context[key] = value;
+      panel.innerHTML = renderFbDemographicBody(context);
+      panel.querySelector('[data-fb-demo-control="' + key + '"]')?.focus({preventScroll:true});
+    }
+
+    function renderFbDemographicBody(context) {
+      const source = context.source || 'FB_Ads_Demo';
+      const mode = FB_OVERVIEW_MODES[source];
+      const segments = groupFbOverview(context.rows, source, context.dimension);
+      if (!segments.length) return '<p class="px-4 py-6 text-sm text-slate-500">Chưa có dữ liệu trong kỳ đã chọn.</p>';
+      const productsByCampaign = source === 'FB_Ads_Product' && context.dimension === 'campaign';
+      const creativeByAd = source === 'FB_Ads' && context.dimension === 'ad';
+      const rankingLabel = creativeByAd ? 'Ad set chạy ad' : source !== 'FB_Ads_Product' ? mode.ranking
+        : productsByCampaign ? 'Sản phẩm trong campaign' : 'Campaign bán sản phẩm';
+      const metric = fbDrawerMetric;
+      const format = formatFbDrawerMetric;
+      const option = (key, label, selected) => `<option value="${escapeHtml(key)}" ${selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+      const control = (key, label, options) => `<label class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">${label}
+        <select data-fb-demo-control="${key}" onchange="setFbDemographicOption(this,'${key}',this.value)"
+          class="rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-800">${options}</select>
+      </label>`;
+      const totals = Object.fromEntries(['spend','gmv','orders'].map(key =>
+        [key, segments.reduce((sum, row) => sum + Math.max(0, metric(row,key) ?? 0), 0)]));
+      const share = (row,key) => {
+        const value = metric(row,key);
+        return value == null || value < 0 || totals[key] <= 0 ? null : value / totals[key] * 100;
+      };
+      const importance = row => Math.max(share(row,'spend') ?? 0, share(row,'gmv') ?? 0);
+      segments.sort((a,b) => importance(b) - importance(a) || b.spend - a.spend || a.name.localeCompare(b.name));
+      const selected = segments.find(row => row.id === context.segment) || segments[0];
+      const shown = segments.slice(0, 6);
+      if (!shown.includes(selected)) shown.push(selected);
+      const ruleFilter = context.ruleFilter || 'ALL';
+      const ranked = [...selected.contents.values()]
+        .filter(row => ruleFilter === 'ALL' || fbOverviewRule(row).type === ruleFilter)
+        .sort((a,b) =>
+        (metric(b,context.metric) ?? -Infinity) - (metric(a,context.metric) ?? -Infinity)
+          || (metric(b,'gmv') ?? -Infinity) - (metric(a,'gmv') ?? -Infinity) || b.spend - a.spend);
+      const lead = ranked.find(row => metric(row,context.metric) > 0);
+      const selectedGmv = metric(selected, 'gmv');
+      const contributionBar = (row, key, color) => {
+        const percentage = share(row,key);
+        return `<span class="block">
+          <span class="flex justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+            <span>${FB_DRAWER_METRICS[key][0]} · ${format(metric(row,key),key)}</span>
+            <strong>${format(percentage,'ctr')}</strong>
+          </span>
+          ${percentage == null ? '' : `<span aria-hidden="true" class="mt-1 block h-1.5 overflow-hidden rounded bg-slate-100 dark:bg-slate-800">
+            <span class="block h-full rounded ${color}" style="width:${Math.min(100,percentage).toFixed(2)}%"></span>
+          </span>`}
+        </span>`;
+      };
+      const incomplete = context.rows.some(row => row.missingGmv || row.missingConv || !row.hasReportedGmv || !row.hasReportedConv);
+      return `<div class="fb-demo-grid">
+        <section class="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-extrabold">${creativeByAd ? 'Đóng góp theo tên ad' : mode.contribution}</h3>
+            ${control('dimension','Gộp theo',Object.entries(mode.dimensions).map(([key,label]) => option(key,label,key===context.dimension)).join(''))}
+          </div>
+          <div class="space-y-1.5">
+            ${shown.map(row => `<div class="rounded-lg border border-slate-100 dark:border-slate-800 ${row===selected ? 'border-indigo-400 bg-indigo-50/60 dark:border-indigo-500 dark:bg-indigo-950/60' : ''}">
+              <button type="button" data-segment="${escapeHtml(row.id)}"
+                onclick="setFbDemographicOption(this,'segment',this.dataset.segment)" aria-pressed="${row===selected}"
+                class="block w-full space-y-1.5 px-2.5 py-2 text-left">
+              <span class="flex flex-wrap justify-between gap-x-2 text-xs"><strong>${escapeHtml(row.name)}</strong>
+                <span class="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
+                  ${renderFbOverviewRule(row)}
+                  <span class="font-semibold text-indigo-700 dark:text-indigo-300" title="GMV ghi nhận / Spend">ROAS · ${format(metric(row,'roas'),'roas')}</span>
+                  <span class="text-slate-500 dark:text-slate-400">Orders · ${format(metric(row,'orders'),'orders')}${share(row,'orders') == null ? '' : ' · ' + format(share(row,'orders'),'ctr')}</span>
+                </span>
+              </span>
+              ${row.subtitle && context.allCampaigns ? `<span class="block break-words text-[10px] text-slate-500 dark:text-slate-400">${escapeHtml(row.subtitle)}</span>` : ''}
+              ${contributionBar(row,'spend','bg-indigo-500')}
+              ${contributionBar(row,'gmv','bg-emerald-600 dark:bg-emerald-400')}
+              </button>
+              ${context.period ? `<div class="px-2.5 pb-2 text-right"><button type="button" aria-haspopup="dialog"
+                data-detail-segment="${escapeHtml(row.id)}" onclick="openFbOverviewDetails(this)"
+                class="rounded text-[11px] font-semibold text-indigo-700 hover:underline dark:text-indigo-300"
+                aria-label="Chi tiết ${escapeHtml(row.name)}">Chi tiết ↗</button></div>` : ''}
+            </div>`).join('')}
+          </div>
+        </section>
+        <section class="min-w-0 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+          <h3 class="mb-2 text-sm font-extrabold">${rankingLabel} <span class="text-indigo-700 dark:text-indigo-300">${escapeHtml(selected.name)}</span></h3>
+          <div class="mb-3 flex flex-wrap gap-2">
+            ${control('segment',mode.chooser,segments.map(row =>
+              option(row.id,row.subtitle && context.allCampaigns ? row.name + ' · ' + row.subtitle : row.name,row===selected)).join(''))}
+            ${control('metric','Xếp theo', Object.entries(FB_DEMO_RANKING).map(([key,label]) => option(key,label,key===context.metric)).join(''))}
+            ${!context.main ? control('ruleFilter','Rule', ['ALL','SCALE','CUT','TEST']
+              .map(key => option(key,key==='ALL' ? 'Tất cả' : key,key===ruleFilter)).join('')) : ''}
+          </div>
+          ${lead ? `<div class="mb-3 rounded-lg bg-indigo-50 px-3 py-2 text-xs dark:bg-indigo-950/60">
+            Dẫn đầu theo ${FB_DEMO_RANKING[context.metric]} · <strong>${escapeHtml(lead.name)}</strong>
+            <span class="ml-1 font-bold text-indigo-700 dark:text-indigo-300">${format(metric(lead,context.metric),context.metric)}</span>
+          </div>` : ''}
+          ${!ranked.length ? `<p class="py-3 text-xs text-slate-500">Chưa có mục khớp rule ${escapeHtml(ruleFilter)} trong nhóm này.</p>` : ''}
+          <ol class="space-y-2">
+            ${ranked.slice(0,6).map((row,i) => {
+              const orders = metric(row,'orders');
+              return `<li class="rounded-lg border border-slate-100 p-2.5 dark:border-slate-800">
+                <div class="flex flex-wrap items-start justify-between gap-x-2">
+                  <span class="min-w-0 break-words text-xs font-bold"><span class="mr-1 text-slate-500">${i+1}.</span>
+                    ${context.period ? `<button type="button" aria-haspopup="dialog" onclick="openFbOverviewDetails(this)"
+                      data-detail-segment="${escapeHtml(selected.id)}" data-detail-content="${escapeHtml(row.id)}"
+                      class="text-left text-indigo-700 hover:underline dark:text-indigo-300">${escapeHtml(row.name)} ↗</button>` : escapeHtml(row.name)}
+                  </span>
+                  <span class="flex flex-wrap items-center gap-1.5">
+                    ${renderFbOverviewRule(row)}
+                    ${Number.isFinite(orders) && orders < 2 ? '<span class="text-[10px] text-amber-700 dark:text-amber-300">Dưới 2 đơn ghi nhận</span>' : ''}
+                  </span>
+                </div>
+                ${context.allCampaigns && row.campaign !== row.name ? `<p class="mt-1 break-words text-[10px] text-slate-500 dark:text-slate-400">${escapeHtml(row.campaign)}</p>` : ''}
+                <div class="mt-2 grid grid-cols-3 gap-x-2 gap-y-1.5 sm:grid-cols-6">
+                  ${['gmv','roas','orders','spend','ctr','cvr'].map(key => `<div class="min-w-0 break-words text-xs">
+                    <span class="block text-[10px] text-slate-500 dark:text-slate-400">${FB_DRAWER_METRICS[key][0]}</span>
+                    <strong class="tabular-nums">${format(metric(row,key),key)}</strong>
+                    ${key === 'gmv' && productsByCampaign && selectedGmv > 0 && metric(row,key) != null && metric(row,key) >= 0
+                      ? `<span class="block text-[10px] text-slate-500 dark:text-slate-400">${format(metric(row,key) / selectedGmv * 100,'ctr')} GMV</span>` : ''}
+                  </div>`).join('')}
+                </div>
+              </li>`;
+            }).join('')}
+          </ol>
+        </section>
+      </div>
+      <p class="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+        Tỷ trọng tính trong phạm vi đang xem.${incomplete ? ' Một số dòng thiếu dữ liệu mua hàng. GMV và Orders chỉ cộng phần đã ghi nhận.' : ''}
+      </p>`;
+    }
+
+    function renderFbCampaignDrawer(focusSelector) {
+      const drawer = fbCampaignDrawer;
+      const panel = document.getElementById('fb-campaign-drawer');
+      if (!drawer || !panel) return;
+      fbCampaignDrawerChart?.destroy();
+      fbCampaignDrawerChart = null;
+
+      const load = source => {
+        if (!drawer.data.has(source)) {
+          drawer.data.set(source, buildFbDrawerRows(drawer.campaign, source, drawer.from, drawer.to));
+        }
+        return drawer.data.get(source);
+      };
+      const byDay = drawer.view === 'day';
+      const showBreakdownOverview = !byDay;
+      const scope = 'drawer-' + drawer.source;
+      const breakdown = load(drawer.source);
+      const item = byDay && drawer.item ? breakdown.groups.get(drawer.item) : null;
+      const timeline = byDay ? Array.from((item?.days || load('FB_Ads').days).values())
+        .sort((a, b) => a.name.localeCompare(b.name)) : [];
+      const metric = byDay ? drawer.dailyMetric : drawer.metric;
+      const overview = metric === 'overview';
+      const chartMetrics = overview || !byDay ? FB_DRAWER_OVERVIEW_METRICS : [metric];
+      const value = row => fbDrawerMetric(row, metric);
+      const contents = byDay ? timeline.slice().reverse() : Array.from(breakdown.groups.values()).sort((a, b) =>
+        (value(b) ?? -1e30) - (value(a) ?? -1e30) || b.spend - a.spend || a.name.localeCompare(b.name));
+      const partialDemographics = contents.some(row => row.allowPartial && (row.missingGmv || row.missingConv ||
+        !row.hasReportedGmv || !row.hasReportedConv));
+      const showChart = byDay ? timeline.some(row => chartMetrics.some(key => Number.isFinite(fbDrawerMetric(row, key)))) : contents.length > 0;
+      const tabs = [['day', 'Theo ngày'], ...Object.entries(FB_DRAWER_REPORTS).map(([key, [label]]) => [key, label])];
+      const heading = byDay ? (item ? item.name : 'Hiệu suất campaign theo ngày') : FB_DRAWER_REPORTS[drawer.source][1];
+      const chartLabel = overview ? 'Spend / GMV / ROAS' : FB_DRAWER_METRICS[metric][0];
+      const metricOptions = [...(byDay ? [['overview', ['Spend / GMV / ROAS']]] : []), ...Object.entries(FB_DRAWER_METRICS)];
+      const cellName = row => `<span class="font-semibold">${escapeHtml(row.name)}</span>${row.note
+        ? `<span class="block text-[11px] text-slate-500 dark:text-slate-400">${escapeHtml(row.note)}</span>` : ''}`;
+
+      panel.dataset.fbActiveSlice = '';
+      panel.innerHTML = `<div class="fb-drawer-shell">
+        <header class="border-b border-slate-200 px-4 py-3 sm:px-6 dark:border-slate-700">
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+              <h2 id="fb-campaign-title" class="break-words text-lg font-extrabold">${escapeHtml(drawer.campaign)}</h2>
+              <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(drawer.from)} → ${escapeHtml(drawer.to)}</p>
+            </div>
+            <button type="button" data-fb-drawer-close onclick="this.closest('dialog').close()"
+              class="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">Đóng</button>
+          </div>
+          <div role="group" aria-label="Nhóm phân tích chiến dịch" class="mt-3 flex flex-wrap gap-1.5">
+            ${tabs.map(([key, label]) => `
+              <button type="button" data-fb-drawer-tab aria-pressed="${byDay ? key === 'day' : key === drawer.source}"
+                onclick="setFbCampaignDrawerView('${key}')"
+                class="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200 aria-pressed:bg-indigo-700 aria-pressed:text-white dark:aria-pressed:bg-indigo-500">${label}</button>`).join('')}
+          </div>
+        </header>
+        <div class="fb-drawer-body space-y-4 p-4 sm:p-6">
+          ${showBreakdownOverview ? renderFbDemographicOverview(breakdown.groups.values(), scope, false, drawer.source, drawer) : ''}
+          ${showBreakdownOverview ? '<details><summary class="mb-2 cursor-pointer text-xs font-semibold">Xem biểu đồ và bảng chi tiết</summary>' : ''}
+          <section class="rounded-xl border border-slate-200 p-3 sm:p-4 dark:border-slate-700">
+            <div class="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 id="fb-drawer-content-heading" tabindex="-1" class="text-sm font-extrabold">${escapeHtml(heading)}</h3>
+                ${item ? `<button type="button" class="text-xs text-indigo-700 underline dark:text-indigo-300"
+                  onclick="setFbCampaignDrawerView('${drawer.source}')">Quay lại ${FB_DRAWER_REPORTS[drawer.source][0]}</button>`
+                  : !byDay && contents.length > 8 ? `<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Top 8 theo ${chartLabel} và nhóm Khác</p>` : ''}
+              </div>
+              <label class="flex shrink-0 items-center gap-2 text-xs font-semibold">
+                ${byDay ? 'Chỉ số' : 'Xếp theo'}
+                <select id="fb-drawer-metric" onchange="setFbCampaignDrawerMetric(this.value)"
+                  class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-800">
+                   ${metricOptions.map(([key, [label]]) =>
+                    `<option value="${key}" ${metric === key ? 'selected' : ''}>${label}</option>`).join('')}
+                </select>
+              </label>
+            </div>
+            ${partialDemographics ? '<p class="mb-3 rounded-lg bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-100">Một số dòng theo tuổi/giới thiếu dữ liệu mua hàng. GMV và Orders chỉ cộng phần có dữ liệu. ROAS dùng GMV đó chia tổng Spend.</p>' : ''}
+            ${!showChart ? `<p class="py-4 text-center text-xs text-slate-500">${contents.length
+              ? 'Chỉ số này chưa có giá trị để vẽ biểu đồ trong kỳ.' : 'Chưa có dữ liệu cho campaign trong kỳ này.'}</p>`
+              : byDay ? `<div class="relative h-52"><canvas id="fb-drawer-day-chart" role="img" aria-label="${chartLabel} theo ngày"></canvas></div>`
+              : renderFbBreakdownDonuts(contents)}
+          </section>
+          ${contents.length ? `<div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+            <table class="w-full text-xs">
+              <caption class="sr-only">${escapeHtml(heading)}</caption>
+              <thead class="bg-slate-50 text-slate-600 dark:bg-slate-800 dark:text-slate-300"><tr>
+                <th scope="col" class="min-w-[10rem] px-3 py-2 text-left">${byDay ? 'Ngày' : FB_DRAWER_REPORTS[drawer.source][1]}</th>
+                ${Object.values(FB_DRAWER_METRICS).map(([label]) => `<th scope="col" class="px-2 py-2 text-right">${label}</th>`).join('')}
+              </tr></thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${contents.map(row => `<tr><th scope="row" class="px-3 py-2 text-left">
+                  ${byDay ? cellName(row) : `<button type="button" class="text-left hover:underline" data-fb-item="${escapeHtml(row.key)}"
+                    onclick="openFbDrawerItem(this.dataset.fbItem)">${cellName(row)}</button>`}</th>
+                  ${Object.keys(FB_DRAWER_METRICS).map(key => `<td class="whitespace-nowrap px-2 py-2 text-right tabular-nums ${chartMetrics.includes(key) ? 'bg-indigo-50 font-bold dark:bg-indigo-950' : ''}">
+                    ${formatFbDrawerMetric(fbDrawerMetric(row, key), key)}</td>`).join('')}
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : ''}
+          ${showBreakdownOverview ? '</details>' : ''}
+        </div>
+      </div>`;
+      if (focusSelector) panel.querySelector(focusSelector)?.focus({preventScroll: true});
+
+      if (!byDay || !showChart || typeof Chart === 'undefined') return;
+      const canvas = panel.querySelector('#fb-drawer-day-chart');
+      requestAnimationFrame(() => {
+        if (!canvas || !panel.open || panel.querySelector('#fb-drawer-day-chart') !== canvas) return;
+        fbCampaignDrawerChart = drawFbDrawerDailyChart(canvas, timeline, chartMetrics, overview);
+      });
+    }
+
+    function drawFbDrawerDailyChart(canvas, timeline, chartMetrics, overview) {
+      if (typeof Chart === 'undefined') return null;
+      const dark = state.theme === 'dark';
+      const tickColor = dark ? '#cbd5e1' : '#475569';
+      const colors = {spend: dark ? '#a5b4fc' : '#4f46e5', gmv: dark ? '#34d399' : '#047857',
+        roas: dark ? '#f472b6' : '#be185d'};
+      const datasets = chartMetrics.map(key => {
+        const bar = key === 'spend' || (key === 'gmv' && !overview);
+        const color = colors[key] || colors.spend;
+        return {
+          type: bar ? 'bar' : 'line', label: FB_DRAWER_METRICS[key][0], metric: key,
+          data: timeline.map(row => fbDrawerMetric(row, key)), borderColor: color,
+          backgroundColor: bar && overview ? (dark ? 'rgba(165,180,252,0.45)' : 'rgba(99,102,241,0.36)') : color,
+          yAxisID: overview ? 'y-' + key : 'y', order: bar ? 2 : 1,
+          pointRadius: 3, borderRadius: 4, borderWidth: bar ? 1 : 2,
+          borderDash: key === 'roas' ? [5, 4] : [], maxBarThickness: 34, spanGaps: false
+        };
+      }).filter(dataset => dataset.data.some(Number.isFinite));
+      const scales = {
+        x: {grid: {display: false}, ticks: {maxTicksLimit: 10, maxRotation: 0, color: tickColor,
+          callback(index) {return this.getLabelForValue(index).slice(5);}}}
+      };
+      for (const {metric: key, yAxisID} of datasets) {
+        const right = overview && key !== 'gmv';
+        const weight = key === 'roas' ? 1 : 0;
+        const color = overview ? colors[key] : tickColor;
+        scales[yAxisID] = {
+          position: right ? 'right' : 'left', weight, beginAtZero: true,
+          grid: {drawOnChartArea: !right},
+          title: {display: overview, text: FB_DRAWER_METRICS[key][0], color},
+          ticks: {maxTicksLimit: 5, color, callback: value => formatFbDrawerMetric(value, key)}
+        };
+      }
+      return new Chart(canvas, {
+        type: datasets[0].type,
+        data: {labels: timeline.map(row => row.name), datasets},
+        options: {
+          responsive: true, maintainAspectRatio: false, animation: false,
+          interaction: {mode: 'index', intersect: false},
+          plugins: {legend: {display: overview, labels: {color: tickColor}}, tooltip: {callbacks: {
+            label: ({dataset, parsed}) => dataset.label + ' · ' + formatFbDrawerMetric(parsed.y, dataset.metric)
+          }}},
+          scales
+        }
+      });
+    }
+
+    let fbOverviewDetailsChart = null;
+    let fbOverviewDetailsTrigger = null;
+
+    function openFbOverviewDetails(trigger) {
+      const overview = trigger.closest('[data-fb-demo-scope]');
+      const scope = overview?.dataset.fbDemoScope || '';
+      const context = fbDemoOverviewState[scope];
+      if (!context?.period) return;
+      const {campaign, from, to} = context.period;
+      const cached = scope.startsWith('drawer-') ? fbCampaignDrawer?.data.get(context.source) : null;
+      const report = cached || buildFbDrawerRows(campaign, context.source, from, to);
+      const group = groupFbOverview([...report.groups.values()], context.source, context.dimension, true)
+        .find(item => item.id === trigger.dataset.detailSegment);
+      const item = trigger.dataset.detailContent ? group?.contents.get(trigger.dataset.detailContent) : group;
+      if (!item) return;
+
+      let panel = document.getElementById('fb-overview-details');
+      if (!panel) {
+        panel = document.createElement('dialog');
+        panel.id = 'fb-overview-details';
+        panel.className = 'fb-campaign-drawer bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100';
+        panel.setAttribute('aria-labelledby', 'fb-overview-detail-title');
+        panel.addEventListener('close', () => {
+          fbOverviewDetailsChart?.destroy();
+          fbOverviewDetailsChart = null;
+          const trigger = fbOverviewDetailsTrigger;
+          fbOverviewDetailsTrigger = null;
+          if (trigger?.isConnected) trigger.focus({preventScroll:true});
+        });
+        panel.addEventListener('click', event => {
+          if (event.target === panel) panel.close();
+        });
+        document.body.appendChild(panel);
+      }
+      const timeline = [...(item.days?.values() || [])].sort((a,b) => a.name.localeCompare(b.name));
+      const details = trigger.dataset.detailContent ? [group.name, item.campaign] : [group.subtitle || (campaign === 'ALL' ? '' : campaign)];
+      const subtitle = [...new Set(details.filter(label => label && label !== item.name))].join(' · ');
+      const value = (row, key) => formatFbDrawerMetric(fbDrawerMetric(row,key),key);
+      const showChart = timeline.some(row => FB_DRAWER_OVERVIEW_METRICS.some(key => Number.isFinite(fbDrawerMetric(row,key))));
+      panel.innerHTML = `<div class="fb-drawer-shell">
+        <header class="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-6 dark:border-slate-700">
+          <div class="min-w-0">
+            <h2 id="fb-overview-detail-title" class="break-words text-lg font-extrabold">${escapeHtml(item.name)}</h2>
+            ${subtitle ? `<p class="mt-1 break-words text-xs text-slate-600 dark:text-slate-300">${escapeHtml(subtitle)}</p>` : ''}
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(from)} → ${escapeHtml(to)}</p>
+          </div>
+          <button type="button" data-fb-overview-close onclick="this.closest('dialog').close()"
+            class="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">Đóng</button>
+        </header>
+        <div class="fb-drawer-body space-y-4 p-4 sm:p-6">
+          <dl class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            ${['spend','gmv','roas','orders'].map(key =>
+              `<div class="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                <dt class="text-xs text-slate-500 dark:text-slate-400">${FB_DRAWER_METRICS[key][0]}</dt>
+                <dd class="mt-1 text-base font-extrabold tabular-nums">${value(item,key)}</dd>
+              </div>`).join('')}
+          </dl>
+          <div class="rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-700">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              <strong>Đề xuất theo rule FB</strong> ${renderFbOverviewRule(item,true)}
+            </div>
+            <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Spend tối thiểu ${formatFbDrawerMetric(masPlatformDdState.rules.minSpend,'spend')}
+              · SCALE từ ${masPlatformDdState.rules.scaleRoas}x · CUT dưới ${masPlatformDdState.rules.cutRoas}x
+              hoặc 0 đơn khi Spend từ ${formatFbDrawerMetric(masPlatformDdState.rules.zeroOrderCutSpend,'spend')}.
+            </p>
+          </div>
+          ${item.missingGmv || item.missingConv ? '<p class="text-xs text-slate-500 dark:text-slate-400">Một số dòng thiếu dữ liệu mua hàng. GMV và Orders chỉ cộng phần đã ghi nhận.</p>' : ''}
+          <section class="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+            <h3 class="text-sm font-extrabold">Hiệu suất theo ngày</h3>
+            ${showChart ? '<div class="relative h-52"><canvas id="fb-overview-detail-chart" role="img" aria-label="Spend, GMV và ROAS theo ngày"></canvas></div>' : ''}
+            ${timeline.length ? `<div class="overflow-x-auto"><table class="w-full text-xs">
+              <thead class="bg-slate-50 text-slate-600 dark:bg-slate-800 dark:text-slate-300"><tr>
+                <th scope="col" class="px-3 py-2 text-left">Ngày</th>
+                ${Object.values(FB_DRAWER_METRICS).map(([label]) => `<th scope="col" class="px-2 py-2 text-right">${label}</th>`).join('')}
+              </tr></thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${timeline.slice().reverse().map(row => `<tr>
+                  <th scope="row" class="whitespace-nowrap px-3 py-2 text-left">${escapeHtml(row.name)}</th>
+                  ${Object.keys(FB_DRAWER_METRICS).map(key => `<td class="whitespace-nowrap px-2 py-2 text-right tabular-nums">${value(row,key)}</td>`).join('')}
+                </tr>`).join('')}
+              </tbody>
+            </table></div>` : '<p class="text-xs text-slate-500">Chưa có dữ liệu theo ngày trong kỳ.</p>'}
+          </section>
+        </div>
+      </div>`;
+      fbOverviewDetailsTrigger = trigger;
+      if (!panel.open) panel.showModal();
+      panel.querySelector('[data-fb-overview-close]')?.focus({preventScroll:true});
+      if (!showChart) return;
+      const canvas = panel.querySelector('#fb-overview-detail-chart');
+      requestAnimationFrame(() => {
+        if (!canvas || !panel.open || panel.querySelector('#fb-overview-detail-chart') !== canvas) return;
+        fbOverviewDetailsChart?.destroy();
+        fbOverviewDetailsChart = drawFbDrawerDailyChart(canvas, timeline, FB_DRAWER_OVERVIEW_METRICS, true);
+      });
     }
 
     function toggleSelectCreativeKey(encodedKey) {
@@ -2564,6 +3727,46 @@
       });
     }
 
+    function campaignMatrixColor(rank, dark) {
+      const opacity = 0.06 + rank * (dark ? 0.38 : 0.26);
+      return `rgba(99,102,241,${opacity.toFixed(3)})`;
+    }
+
+    function campaignMatrixValue(row, column) {
+      if (column === 'aov') return row.missingGmv || row.missingConv ? null : adsRatio(row.gmv, row.conv);
+      if ((['cpm', 'ctr'].includes(column) && !(row.imp > 0)) ||
+          (['cpc', 'cvr'].includes(column) && !(row.clicks > 0)) ||
+          (['cvr', 'conv'].includes(column) && row.missingConv) ||
+          (['gmv', 'roas'].includes(column) && row.missingGmv)) return null;
+      return row[column];
+    }
+
+    function renderCampaignMatrixLegend(dark) {
+      const gradient = `linear-gradient(to right, ${campaignMatrixColor(0, dark)}, ${campaignMatrixColor(1, dark)})`;
+      return `<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+        <span aria-hidden="true" class="h-2 w-10 rounded-full" style="background:${gradient}"></span>
+        <span>Đậm hơn = tốt hơn theo cột · Spend đậm hơn = chi nhiều hơn</span>
+      </div>`;
+    }
+
+    function campaignMatrixStyles(rows, columns, dark, getValue = campaignMatrixValue) {
+      const styles = new Map();
+      for (const column of columns) {
+        const values = rows.map(row => getValue(row, column)).filter(Number.isFinite).sort((a, b) => a - b);
+        const shades = new Map();
+        for (let first = 0; first < values.length;) {
+          let end = first + 1;
+          while (end < values.length && values[end] === values[first]) end++;
+          const rank = values.length > 1 ? (first + end - 1) / (2 * (values.length - 1)) : 0.5;
+          const intensity = column === 'cpm' || column === 'cpc' ? 1 - rank : rank;
+          shades.set(values[first], campaignMatrixColor(intensity, dark));
+          first = end;
+        }
+        styles.set(column, shades);
+      }
+      return styles;
+    }
+
     function sortableReportHeader(table, column, label, classes, firstDirection = 'desc') {
       const sort = reportTableSorts.get(table);
       const direction = sort?.column === column ? sort.direction : '';
@@ -2580,6 +3783,7 @@
 
     function renderGoogleLevel(title, items, nextLevel, selected = '', empty = 'Không có dữ liệu trong khoảng ngày này.', showType = false, previous = null) {
       const assets = !nextLevel;
+      const campaignMatrix = nextLevel === 'campaign';
       const table = 'gg-' + googleDeepdiveState.view + '-' + (nextLevel || 'asset');
       const roasFor = ([spend, , , , gmv]) => adsRatio(gmv, spend);
       const columns = [
@@ -2588,16 +3792,19 @@
         ['ctr', 'CTR (%)', ([, imp, clicks]) => adsRatio(clicks, imp, 100), '%'],
         ['cvr', 'CVR (%)', ([, , clicks, conv]) => adsRatio(conv, clicks, 100), '%'],
         ['cpc', 'CPC ($)', ([spend, , clicks]) => adsRatio(spend, clicks), '', '$'],
-        ['impressions', 'Impressions', values => values[1]],
-        ['clicks', 'Clicks', values => values[2]],
-        ['conversions', 'Conversions', values => values[3]],
+        ['conversions', 'Orders', values => values[3]],
+        ...(campaignMatrix ? [['aov', 'AOV ($)', ([, , , conversions, gmv]) => adsRatio(gmv, conversions), '', '$']] : []),
         ['gmv', 'GMV ($)', values => values[4], '', '$'],
         ['roas', 'ROAS', roasFor, 'x']
       ];
       const valueFor = new Map(columns.map(([key, , calculate]) => [key, calculate]));
       const badgeFor = item => performanceRuleBadge(item.values[0], item.values[3],
         roasFor(item.values), googleDeepdiveState.rules, true);
-      const sorted = sortReportRows(items, table, (item, column) => {
+      const visible = campaignMatrix ? items.filter(item => item.values[0] > 0) : items;
+      const dark = state.theme === 'dark';
+      const shades = campaignMatrix ? campaignMatrixStyles(visible, columns.map(([key]) => key), dark,
+        (item, key) => valueFor.get(key)(item.values)) : null;
+      const sorted = sortReportRows(visible, table, (item, column) => {
         if (valueFor.has(column)) return valueFor.get(column)(item.values);
         if (column === 'rule') return badgeFor(item).type;
         return item[column];
@@ -2607,10 +3814,15 @@
       const number = new Intl.NumberFormat('en-AU', {maximumFractionDigits: 2});
       const display = (value, suffix = '', prefix = '') => value == null ? '—' : prefix + number.format(value) + suffix;
       return `<section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
-        <h3 class="px-4 py-3 font-extrabold">${title} <span class="text-slate-500">(${items.length})</span></h3>
-        ${items.length ? `<div class="overflow-x-auto max-h-[30rem]"><table class="w-full text-xs">
-          <thead class="sticky top-0 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300"><tr>
-            ${sortableReportHeader(table, 'name', title, 'text-left px-4 py-2 min-w-[15rem]', 'asc')}
+        <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <h3 class="font-extrabold">${campaignMatrix ? 'Campaign có chi tiêu trong kỳ' : title} <span class="text-slate-500">(${visible.length})</span></h3>
+          ${campaignMatrix ? renderCampaignMatrixLegend(dark) : ''}
+        </div>
+        ${visible.length ? `<div class="${campaignMatrix ? 'mas-campaign-matrix' : 'overflow-x-auto max-h-[30rem]'}">
+          <table class="w-full text-xs" aria-label="${title}">
+          ${campaignMatrix ? `<colgroup><col style="width:20%">${showType ? '<col style="width:7%">' : ''}<col span="${columns.length}"><col style="width:6%"></colgroup>` : ''}
+          <thead class="${campaignMatrix ? '' : 'sticky top-0 '}bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300"><tr>
+            ${sortableReportHeader(table, 'name', title, 'text-left px-4 py-2' + (campaignMatrix ? '' : ' min-w-[15rem]'), 'asc')}
             ${showType ? head('type', 'Loại campaign', true) : ''}
             ${assets ? head('assetType', 'Loại asset', true) + head('label', 'Rating', true) : ''}
             ${columns.map(([key,label]) => head(key,label)).join('')}
@@ -2621,26 +3833,364 @@
             const active = item.id === selected;
             const baseline = previous?.get(item.id);
             return `<tr class="border-t border-slate-100 dark:border-slate-800 ${active ? 'bg-indigo-50 dark:bg-indigo-950/50' : ''}">
-              <td class="px-4 py-2 break-words">${nextLevel
-                ? `<button type="button" data-key="${escapeHtml(item.id)}" data-type="${escapeHtml(item.type || '')}" data-name="${escapeHtml(item.name)}" onclick="selectGoogleDeepdive('${nextLevel}', this.dataset.key, this.dataset.type, this.dataset.name)" aria-pressed="${active}" class="text-left text-indigo-700 dark:text-indigo-300 font-semibold hover:underline">${escapeHtml(item.name)} →</button>`
+              <td class="${campaignMatrix ? 'matrix-campaign ' : ''}px-4 py-2 break-words">${nextLevel
+                ? `<button type="button" data-key="${escapeHtml(item.id)}" data-type="${escapeHtml(item.type || '')}" data-name="${escapeHtml(item.name)}" onclick="${campaignMatrix ? 'openGoogleCampaignDrawer(this)' : `selectGoogleDeepdive('${nextLevel}', this.dataset.key, this.dataset.type, this.dataset.name)`}" ${campaignMatrix ? 'aria-haspopup="dialog"' : `aria-pressed="${active}"`} class="text-left text-indigo-700 dark:text-indigo-300 font-semibold hover:underline">${escapeHtml(item.name)} →</button>`
                 : /^https:\/\/[^\s]+$/i.test(item.name)
                   ? `<a href="${escapeHtml(item.name)}" target="_blank" rel="noopener noreferrer" class="text-indigo-700 dark:text-indigo-300 hover:underline">Mở asset ↗</a>`
                   : escapeHtml(item.name)}
                 ${nextLevel === 'ad' ? `<div class="text-slate-500">Ad ID ${escapeHtml(item.adId)}</div>` : ''}
               </td>
-              ${showType ? `<td class="px-3 py-2">${item.type === 'SEARCH' ? 'Search' : 'PMax'}</td>` : ''}
+              ${showType ? `<td class="matrix-metric px-3 py-2" data-metric="Loại campaign">${item.type === 'SEARCH' ? 'Search' : 'PMax'}</td>` : ''}
               ${assets ? `<td class="px-3 py-2">${escapeHtml(item.assetType || '—')}</td>
                 <td class="px-3 py-2">${escapeHtml(item.label || '—')}</td>` : ''}
-              ${columns.map(([key, , calculate, suffix, prefix]) => {
+              ${columns.map(([key, metricLabel, calculate, suffix, prefix]) => {
                 const value = calculate(item.values);
                 const delta = adsRelativeDelta(value, baseline ? calculate(baseline) : null);
-                return `<td class="text-right whitespace-nowrap px-3 py-2 tabular-nums">${display(value, suffix, prefix)}${previous ? `<div>${renderAdsDelta(delta, key === 'cpm' || key === 'cpc')}</div>` : ''}</td>`;
+                const color = shades?.get(key)?.get(value);
+                return `<td data-metric="${metricLabel}" class="text-right px-3 py-2 tabular-nums ${campaignMatrix ? 'matrix-metric' : 'whitespace-nowrap'}"${color ? ` style="background-color:${color}"` : ''}>${display(value, suffix, prefix)}${previous ? `<div>${renderAdsDelta(delta, key === 'cpm' || key === 'cpc')}</div>` : ''}</td>`;
               }).join('')}
-              ${badge ? `<td class="px-3 py-2 whitespace-nowrap"><span class="px-2 py-1 rounded-lg font-bold ${badge.cls}">${escapeHtml(badge.text)}</span></td>` : ''}
+              ${badge ? `<td class="${campaignMatrix ? 'matrix-metric' : 'whitespace-nowrap'} px-3 py-2" data-metric="Rule"><span class="px-2 py-1 rounded-lg font-bold ${badge.cls}">${escapeHtml(badge.text)}</span></td>` : ''}
             </tr>`;
           }).join('')}</tbody>
-        </table></div>` : `<p class="px-4 pb-4 text-slate-500">${empty}</p>`}
+        </table></div>` : `<p class="px-4 pb-4 text-slate-500">${campaignMatrix && items.length ? 'Không có campaign phát sinh chi tiêu trong kỳ đã chọn.' : empty}</p>`}
       </section>`;
+    }
+
+    const GOOGLE_DRAWER_REPORTS = {
+      day: 'Theo ngày', group: 'Ad Group', ad: 'Ads', asset: 'Assets',
+      keyword: 'Keyword', terms: 'Search Term', product: 'Product'
+    };
+    const GOOGLE_DRAWER_METRIC_KEYS = ['spend','gmv','roas','orders','ctr','cvr','cpm','cpc','aov'];
+    let googleCampaignDrawer = null;
+    let googleCampaignDrawerChart = null;
+
+    function googleDrawerValues([spend, imp, clicks, orders, gmv]) {
+      return {spend, imp, clicks, conv:orders, orders, gmv, roas:adsRatio(gmv,spend),
+        ctr:adsRatio(clicks,imp,100), cvr:adsRatio(orders,clicks,100), cpm:adsRatio(spend,imp,1000),
+        cpc:adsRatio(spend,clicks), aov:adsRatio(gmv,orders)};
+    }
+
+    function formatGoogleDrawerValue(metric, value) {
+      if (!Number.isFinite(value)) return '—';
+      if (metric === 'cpm' || metric === 'cpc') return formatFbDrawerMetric(value, 'spend');
+      return formatFbDrawerMetric(value, metric);
+    }
+
+    function readGoogleDrawerReport(tab, drawer) {
+      const [headers = [], ...body] = state.masSheetConfig?.deepdive?.[tab] || [];
+      const col = name => headers.indexOf(name);
+      const nameHeader = {'GG_Ads_Keyword':'Keyword (Bidded)', 'GG_Ads_Search_Term':'Search Term (User Query)',
+        'GG_Ads_Product':'Product Title'}[tab];
+      const nameIndex = col(nameHeader), campaignIndex = col('Campaign'), idIndex = col('Campaign ID');
+      const groupIndex = col('Ad Group'), groupIdIndex = col('Ad Group ID'), keywordIndex = col('Matched Keyword');
+      const matchTypeIndex = col('Keyword Match Type') >= 0 ? col('Keyword Match Type') : col('Match Type');
+      const [account, id] = JSON.parse(drawer.campaignKey);
+      const ambiguous = new Set(readGoogleDeepdive('GG_Deepdive_Campaign', drawer.from, drawer.to)
+        .filter(row => row.campaign === drawer.campaign).map(row => row.campaignKey)).size > 1;
+      const index = ['Spend','Impressions','Clicks','Conversions','Conv. Value (GMV)'].map(col);
+      if (nameIndex < 0 || campaignIndex < 0) return [];
+      return body.flatMap(row => {
+        const date = normalizeDateToISO(row[0]);
+        if (!date || date < drawer.from || date > drawer.to || String(row[campaignIndex] || '').trim() !== drawer.campaign) return [];
+        const rowId = idIndex < 0 ? '' : String(row[idIndex] || '').trim();
+        if (rowId ? rowId !== id : ambiguous) return [];
+        const label = String(row[nameIndex] || '').trim();
+        if (!label) return [];
+        const group = String(row[groupIndex] || '').trim();
+        const keyword = String(row[keywordIndex] || '').trim();
+        const groupId = String(row[groupIdIndex] || '').trim();
+        const matchType = String(row[matchTypeIndex] || '').trim();
+        const values = index.map(i => i < 0 || row[i] == null || /^(?:|—|–|-|n\/a)$/i.test(String(row[i]).trim()) ? null : parseCsvNumber(row[i]));
+        return [{date, key: JSON.stringify([account,id,groupId || group,label,keyword,matchType]), name:label,
+          group, groupId, keyword, matchType,
+          note: [group, keyword && 'Keyword: ' + keyword].filter(Boolean).join(' · '), values}];
+      });
+    }
+
+    function googleDrawerData(drawer) {
+      if (drawer.cache) return drawer.cache;
+      const read = tab => readGoogleDeepdive(tab,drawer.from,drawer.to,drawer.type)
+        .filter(row => row.campaignKey === drawer.campaignKey);
+      const campaign = read('GG_Deepdive_Campaign');
+      const ads = read(drawer.search ? 'GG_Deepdive_Search_Ad' : 'GG_Deepdive_PMax_Group');
+      const assets = read(drawer.search ? 'GG_Deepdive_Search_Asset' : 'GG_Deepdive_PMax_Asset');
+      const groupSource = [...ads,...assets.map(row => ({...row,labelOnly:true,values:[null,null,null,null,null]}))];
+      const groups = groupGoogleDeepdive(groupSource, 'groupKey','group');
+      drawer.cache = {campaign, ads, assets, groups, groupSource, reports:new Map()};
+      return drawer.cache;
+    }
+
+    function googleDrawerBadge(item, isAsset) {
+      if (isAsset || item.missing || item.metrics.orders === null || item.metrics.gmv === null) return null;
+      const m = item.metrics;
+      return performanceRuleBadge(m.spend,m.orders,m.roas,googleDeepdiveState.rules,true);
+    }
+
+    function googleDrawerGrouped(rows, key = 'key', label = 'name') {
+      const grouped = groupGoogleDeepdive(rows,key,label);
+      const source = new Map();
+      for (const row of rows) {
+        const id = row[key];
+        if (!source.has(id)) source.set(id, []);
+        source.get(id).push(row);
+      }
+      return grouped.map(item => {
+        const daily = source.get(item.id);
+        return {...item, daily, metrics:googleDrawerValues(item.values),
+          note:daily.find(row => row.note)?.note || [item.assetType,item.label].filter(Boolean).join(' · '),
+          missing:daily.some(({values:[spend, , clicks, orders, gmv]}) =>
+            (spend > 0 || clicks > 0) && (orders === null || gmv === null))};
+      });
+    }
+
+    function openGoogleCampaignDrawer(trigger, period) {
+      const {key:campaignKey, type, name:campaign} = trigger.dataset;
+      if (!campaignKey || !['SEARCH','PERFORMANCE_MAX'].includes(type)) return;
+      const {dFrom:from,dTo:to} = period || getPlatformDateBounds(googleDeepdiveState);
+      let panel = document.getElementById('google-campaign-drawer');
+      if (!panel) {
+        panel = document.createElement('dialog');
+        panel.id = 'google-campaign-drawer';
+        panel.className = 'fb-campaign-drawer bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100';
+        panel.setAttribute('aria-labelledby','google-drawer-title');
+        panel.addEventListener('close', () => {
+          googleCampaignDrawerChart?.destroy();
+          googleCampaignDrawerChart = null;
+          const opener = googleCampaignDrawer?.trigger;
+          googleCampaignDrawer = null;
+          if (opener?.isConnected) opener.focus({preventScroll:true});
+        });
+        panel.addEventListener('click', event => {if (event.target === panel) panel.close();});
+        document.body.appendChild(panel);
+      }
+      googleCampaignDrawer = {trigger, campaignKey,type,campaign,from,to,search:type==='SEARCH',view:'day',
+        metric:'spend',rule:'ALL',group:'',ad:'',keyword:null,query:'',limit:35,item:null};
+      renderGoogleCampaignDrawer();
+      if (!panel.open) panel.showModal();
+      panel.querySelector('[data-gg-drawer-close]')?.focus({preventScroll:true});
+    }
+
+    function returnToGoogleCampaign() {
+      const drawer = googleCampaignDrawer;
+      if (!drawer) return;
+      document.getElementById('google-campaign-drawer').close();
+      if (googleDeepdiveState.campaign !== drawer.campaignKey) {
+        selectGoogleDeepdive('campaign',drawer.campaignKey,drawer.type,drawer.campaign);
+      } else {
+        render();
+      }
+    }
+
+    function setGoogleDrawerOption(key, value) {
+      const drawer = googleCampaignDrawer;
+      if (!drawer) return;
+      if (key === 'view') {
+        if (!Object.hasOwn(GOOGLE_DRAWER_REPORTS,value)) return;
+        drawer.item = null;
+        drawer.query = '';
+        drawer.rule = 'ALL';
+      }
+      if (key === 'group') drawer.ad = '';
+      if (key !== 'more') drawer.limit = 35;
+      if (key === 'more') drawer.limit += 35;
+      else drawer[key] = value;
+      renderGoogleCampaignDrawer(key);
+    }
+
+    function googleKeywordKey(value) {
+      return String(value || '').trim().replace(/^\[(.*)\]$|^"(.*)"$/, '$1$2').trim()
+        .replace(/\s+/g, ' ').toLowerCase();
+    }
+
+    function googleTermMatchesKeyword(row, selected) {
+      if (!row.keyword || googleKeywordKey(row.keyword) !== googleKeywordKey(selected.text)) return false;
+      const sameGroup = row.groupId && selected.groupId ? row.groupId === selected.groupId
+        : googleKeywordKey(row.group) === googleKeywordKey(selected.group);
+      const sameMatchType = !row.matchType || !selected.matchType ||
+        googleKeywordKey(row.matchType) === googleKeywordKey(selected.matchType);
+      return sameGroup && sameMatchType;
+    }
+
+    function openGoogleDrawerItem(key, showDay = false) {
+      const drawer = googleCampaignDrawer;
+      const item = drawer?.visible?.find(row => row.id === key);
+      if (!item) return;
+      if (!showDay && drawer.view === 'group') {
+        drawer.group = item.id;
+        drawer.ad = '';
+        setGoogleDrawerOption('view', drawer.search ? 'ad' : 'asset');
+      } else if (!showDay && drawer.view === 'ad') {
+        drawer.ad = item.id;
+        setGoogleDrawerOption('view','asset');
+      } else if (!showDay && drawer.view === 'keyword') {
+        const {group, groupId, matchType} = item.daily[0];
+        drawer.keyword = {text:item.name, group, groupId, matchType};
+        setGoogleDrawerOption('view','terms');
+      } else {
+        drawer.item = item;
+        renderGoogleCampaignDrawer('item');
+      }
+    }
+
+    function renderGoogleCampaignDrawer(focus = '') {
+      const drawer = googleCampaignDrawer;
+      const panel = document.getElementById('google-campaign-drawer');
+      if (!drawer || !panel) return;
+      googleCampaignDrawerChart?.destroy();
+      googleCampaignDrawerChart = null;
+      const data = googleDrawerData(drawer);
+      const byDay = drawer.view === 'day' || !!drawer.item;
+      const assetView = drawer.view === 'asset';
+      const options = (label,key,items,value) => `<label class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">${label}
+        <select data-gg-option="${key}" onchange="setGoogleDrawerOption('${key}',this.value)"
+          class="max-w-[17rem] rounded-lg border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-700 dark:bg-slate-800">
+          ${items.map(([id,name]) => `<option value="${escapeHtml(id)}" ${id===value?'selected':''}>${escapeHtml(name)}</option>`).join('')}
+        </select>
+      </label>`;
+      const groupName = drawer.search ? 'Ad Group' : 'Asset Group';
+      let controls = '', items = [];
+      if (!byDay) {
+        if (drawer.view === 'ad' || assetView) {
+          if (!data.groups.some(group => group.id === drawer.group)) drawer.group = data.groups[0]?.id || '';
+          if (data.groups.length) controls += options(groupName,'group',data.groups.map(group=>[group.id,group.name]),drawer.group);
+        }
+        if (drawer.view === 'group') items = googleDrawerGrouped(data.groupSource,'groupKey','group');
+        else if (drawer.view === 'ad') items = googleDrawerGrouped(data.ads.filter(row=>row.groupKey===drawer.group),'adKey','ad');
+        else if (assetView) {
+          const scope = data.assets.filter(row=>row.groupKey===drawer.group);
+          if (drawer.search) {
+            const knownAds = data.ads.filter(row => row.groupKey === drawer.group);
+            const labels = scope.map(row => ({...row,labelOnly:true,values:[null,null,null,null,null]}));
+            const ads = groupGoogleDeepdive([...knownAds,...labels],'adKey','ad');
+            if (!ads.some(ad=>ad.id===drawer.ad)) drawer.ad = ads[0]?.id || '';
+            if (ads.length) controls += options('Ad','ad',ads.map(ad=>[ad.id,ad.name]),drawer.ad);
+          }
+          items = googleDrawerGrouped(scope.filter(row=>!drawer.search||row.adKey===drawer.ad),'assetKey','asset');
+        } else {
+          const source = {keyword:'GG_Ads_Keyword',terms:'GG_Ads_Search_Term',product:'GG_Ads_Product'}[drawer.view];
+          if (source) {
+            if (!data.reports.has(source)) data.reports.set(source,readGoogleDrawerReport(source,drawer));
+            const reportRows = data.reports.get(source);
+            items = googleDrawerGrouped(drawer.view === 'terms' && drawer.keyword
+              ? reportRows.filter(row => googleTermMatchesKeyword(row,drawer.keyword)) : reportRows);
+          }
+        }
+      }
+      const metricLabel = key => ({cpm:'CPM',cpc:'CPC'})[key] || FB_DRAWER_METRICS[key][0];
+      const display = (row,key) => formatGoogleDrawerValue(key,row.metrics[key]);
+      const ruleBadge = item => {
+        const badge = googleDrawerBadge(item, assetView);
+        return badge?.type ? `<span class="rounded px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}" title="${escapeHtml(badge.text)}">${escapeHtml(badge.type)}</span>` : '—';
+      };
+      const filters = (byDay ? '' :
+        options('Xếp theo','metric',GOOGLE_DRAWER_METRIC_KEYS.map(key=>[key,metricLabel(key)]),drawer.metric)
+        + (assetView ? '' : options('Rule','rule',[['ALL','Tất cả'],['SCALE','SCALE'],['CUT','CUT'],['TEST','TEST']],drawer.rule)));
+      const tally = key => items.reduce((sum,row) => sum + Math.max(0,row.metrics[key] ?? 0),0);
+      const totals = {spend:tally('spend'),gmv:tally('gmv')};
+      const sorted = items.filter(row => (!drawer.query || (row.name+' '+row.note).toLowerCase().includes(drawer.query.toLowerCase()))
+          && (assetView || drawer.rule==='ALL' || googleDrawerBadge(row,false)?.type===drawer.rule))
+        .sort((a,b)=>(b.metrics[drawer.metric] ?? -Infinity)-(a.metrics[drawer.metric] ?? -Infinity)||a.name.localeCompare(b.name));
+      drawer.visible = sorted;
+      const top = sorted.filter(row=>row.metrics.spend>0||row.metrics.gmv>0).slice(0,6);
+      const rows = drawer.item?.daily || data.campaign;
+      const timeline = byDay ? googleDrawerGrouped(rows,'date','date').sort((a,b)=>a.name.localeCompare(b.name)) : [];
+      const summary = byDay ? googleDrawerGrouped(rows.map(row=>({...row,key:'total',name:drawer.campaign})))[0] : null;
+      const rule = summary ? googleDrawerBadge(summary,assetView) : null;
+      const timelineChart = timeline.map(row=>({name:row.name,...row.metrics}));
+      const showChart = timelineChart.some(row=>FB_DRAWER_OVERVIEW_METRICS.some(key=>Number.isFinite(row[key])));
+      const tabs = (drawer.search ? ['day','group','ad','asset','keyword','terms'] : ['day','group','asset','product']);
+      const bar = (row,key,color) => {
+        const value=row.metrics[key], share=value>=0&&value!=null&&totals[key]>0?value/totals[key]*100:null;
+        return `<span class="block"><span class="flex justify-between gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+          <span>${metricLabel(key)} · ${display(row,key)}</span><strong>${formatFbDrawerMetric(share,'ctr')}</strong></span>
+          ${share===null?'':`<span class="mt-1 block h-1.5 overflow-hidden rounded bg-slate-100 dark:bg-slate-800">
+            <span class="block h-full rounded ${color}" style="width:${Math.min(100,share).toFixed(2)}%"></span></span>`}</span>`;
+      };
+      const nextReport = {group: drawer.search ? 'Ads' : 'Assets', ad:'Assets', keyword:'Search Term'}[drawer.view];
+      const itemLink = (row, className='') => `<button type="button" data-gg-item="${escapeHtml(row.id)}"
+        title="Mở ${nextReport || 'số liệu theo ngày'}" onclick="openGoogleDrawerItem(this.dataset.ggItem)"
+        class="break-words text-left text-indigo-700 hover:underline dark:text-indigo-300 ${className}">${escapeHtml(row.name)} ↗</button>`;
+      const dayLink = row => nextReport ? `<button type="button" data-gg-item="${escapeHtml(row.id)}"
+        onclick="openGoogleDrawerItem(this.dataset.ggItem,true)" aria-label="Theo ngày · ${escapeHtml(row.name)}"
+        class="mt-1 block text-left text-[10px] text-slate-600 underline dark:text-slate-300">Theo ngày</button>` : '';
+      const title = drawer.item?.name || (byDay ? 'Hiệu suất campaign theo ngày' : drawer.view==='group' ? groupName : GOOGLE_DRAWER_REPORTS[drawer.view]);
+      panel.innerHTML = `<div class="fb-drawer-shell">
+        <header class="border-b border-slate-200 px-4 py-3 sm:px-6 dark:border-slate-700">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h2 id="google-drawer-title" class="break-words text-lg font-extrabold">${escapeHtml(drawer.campaign)}</h2>
+              <p class="mt-1 text-xs text-slate-500">${drawer.search?'Search':'PMax'} · ${escapeHtml(drawer.from)} → ${escapeHtml(drawer.to)}</p>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+              <button type="button" onclick="returnToGoogleCampaign()" class="rounded-lg px-2 py-1.5 text-xs font-semibold text-indigo-700 hover:underline dark:text-indigo-300">Xem trên trang</button>
+              <button type="button" data-gg-drawer-close onclick="this.closest('dialog').close()"
+                class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold dark:border-slate-700">Đóng</button>
+            </div>
+          </div>
+          <div role="group" aria-label="Nhóm phân tích Google Ads" class="mt-3 flex flex-wrap gap-1.5">
+            ${tabs.map(key=>`<button type="button" data-gg-option="${key}" aria-pressed="${key===drawer.view}"
+              onclick="setGoogleDrawerOption('view','${key}')" class="rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200 aria-pressed:bg-indigo-700 aria-pressed:text-white dark:aria-pressed:bg-indigo-500">${key==='group'?groupName:GOOGLE_DRAWER_REPORTS[key]}</button>`).join('')}
+          </div>
+        </header>
+        <div class="fb-drawer-body space-y-4 p-4 sm:p-6">
+          ${drawer.item ? `<button type="button" data-gg-option="item" class="text-xs font-semibold text-indigo-700 underline dark:text-indigo-300"
+            onclick="setGoogleDrawerOption('item',null)">Quay lại ${drawer.view==='group'?groupName:GOOGLE_DRAWER_REPORTS[drawer.view]}</button>` : ''}
+          <h3 tabindex="-1" data-gg-heading class="break-words text-sm font-extrabold">${escapeHtml(title)}</h3>
+          ${!byDay && drawer.view==='terms' && drawer.keyword ? `<div class="flex flex-wrap items-center gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-xs dark:bg-indigo-950/60">
+            <span>Keyword kích hoạt · <strong>${escapeHtml(drawer.keyword.text)}</strong>${drawer.keyword.group ? ' · ' + escapeHtml(drawer.keyword.group) : ''}</span>
+            <button type="button" onclick="setGoogleDrawerOption('keyword',null)" class="font-semibold text-indigo-700 underline dark:text-indigo-300">Bỏ lọc</button>
+            <button type="button" onclick="setGoogleDrawerOption('view','keyword')" class="font-semibold text-indigo-700 underline dark:text-indigo-300">Quay lại Keyword</button>
+          </div>` : ''}
+          ${summary ? `<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            ${['spend','gmv','roas','orders'].map(key=>`<div class="rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+              <div class="text-xs text-slate-500">${metricLabel(key)}</div><strong class="tabular-nums">${display(summary,key)}</strong>
+            </div>`).join('')}
+          </div>` : ''}
+          ${rule?.type ? `<p class="text-xs">Rule Google Ads · ${escapeHtml(rule.text)}</p>` : ''}
+          ${assetView ? '<p class="text-xs text-slate-500">Chỉ số asset xem riêng từng dòng. Một lượt hiển thị có thể dùng nhiều asset.</p>' : ''}
+          ${byDay ? (showChart ? '<div class="relative h-56"><canvas id="gg-drawer-day-chart" role="img" aria-label="Spend, GMV và ROAS theo ngày"></canvas></div>' : '')
+            : `<div class="flex flex-wrap gap-2">${controls}${filters}
+              <form class="flex gap-1" onsubmit="event.preventDefault();setGoogleDrawerOption('query',this.elements.term.value.trim());">
+                <input aria-label="Tìm trong báo cáo" name="term" data-gg-option="query" value="${escapeHtml(drawer.query)}"
+                  placeholder="Tìm trong báo cáo" class="w-36 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+                <button class="px-2 text-xs font-semibold" type="submit">Tìm</button>
+              </form></div>
+            ${!assetView && top.length ? `<div class="grid gap-2 sm:grid-cols-2" aria-label="Đóng góp theo Spend và GMV">
+              ${top.map(row=>`<div class="min-w-0 space-y-1.5 rounded-lg border border-slate-200 p-2.5 text-xs dark:border-slate-700">
+                <div class="flex flex-wrap justify-between gap-1">${itemLink(row,'font-bold')}${ruleBadge(row)}</div>
+                ${bar(row,'spend','bg-indigo-500')}${bar(row,'gmv','bg-emerald-600 dark:bg-emerald-400')}
+              </div>`).join('')}
+            </div>` : ''}`}
+          ${(byDay ? timeline.length : sorted.length) ? `<div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+            <table class="w-full text-xs">
+              <thead class="bg-slate-50 text-slate-500 dark:bg-slate-800"><tr>
+                <th scope="col" class="min-w-[9rem] px-3 py-2 text-left">${byDay?'Ngày':escapeHtml(title)}</th>
+                ${GOOGLE_DRAWER_METRIC_KEYS.map(key=>`<th scope="col" class="px-2 py-2 text-right">${metricLabel(key)}</th>`).join('')}
+                ${!byDay&&!assetView?'<th scope="col" class="px-2 py-2 text-right">Rule</th>':''}
+              </tr></thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${(byDay ? timeline.slice().reverse() : sorted.slice(0,drawer.limit)).map(row=>`<tr>
+                <th scope="row" class="px-3 py-2 text-left">
+                  ${byDay?escapeHtml(row.name):itemLink(row)+dayLink(row)}
+                  ${!byDay&&row.note?`<span class="block text-[10px] text-slate-500">${escapeHtml(row.note)}</span>`:''}
+                </th>
+                ${GOOGLE_DRAWER_METRIC_KEYS.map(key=>`<td class="whitespace-nowrap px-2 py-2 text-right tabular-nums">${display(row,key)}</td>`).join('')}
+                ${!byDay&&!assetView?`<td class="px-2 py-2 text-right">${ruleBadge(row)}</td>`:''}
+              </tr>`).join('')}</tbody>
+            </table></div>` : `<p class="text-xs text-slate-500">${!byDay && drawer.view==='terms' && drawer.keyword
+            ? 'Chưa có Search Term được gắn với keyword này trong phạm vi đang xem.'
+            : 'Chưa có dòng khớp dữ liệu và bộ lọc trong kỳ này.'}</p>`}
+          ${!byDay&&sorted.length>drawer.limit?`<button type="button" data-gg-option="more" onclick="setGoogleDrawerOption('more')"
+            class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs dark:border-slate-700">Xem thêm (${sorted.length - drawer.limit})</button>`:''}
+        </div>
+      </div>`;
+      if (focus) panel.querySelector(focus==='item'?'[data-gg-heading]':focus==='view'?'[aria-pressed="true"]':'[data-gg-option="'+focus+'"]')?.focus({preventScroll:true});
+      if (!showChart || typeof Chart === 'undefined') return;
+      const canvas = panel.querySelector('#gg-drawer-day-chart');
+      requestAnimationFrame(() => {
+        if (!canvas || !panel.open || panel.querySelector('#gg-drawer-day-chart') !== canvas) return;
+        googleCampaignDrawerChart?.destroy();
+        googleCampaignDrawerChart = drawFbDrawerDailyChart(canvas,timelineChart,FB_DRAWER_OVERVIEW_METRICS,true);
+      });
     }
 
     function legacyPMaxAssets(from, to) {
@@ -2731,10 +4281,13 @@
       const adComparison = comparisonFor(group ? previousGroups.filter(row => row.groupKey === group.id) : [], 'adKey', 'ad');
       const assetComparison = comparisonFor(previousAssets, 'assetKey', 'asset');
 
-      const daily = groupGoogleDeepdive(campaignRows.filter(row => !campaign || row.campaignKey === campaign.id),
-        'date', 'date').map(item => {
-        const [spend, imp, clicks, , gmv] = item.values;
-        return {date: item.id, spend, imp, clicks, gmv, roas: spend > 0 && gmv !== null ? gmv / spend : null};
+      const chartRows = campaignRows.filter(row => !campaign || row.campaignKey === campaign.id);
+      const missingConvDates = new Set(chartRows.filter(row => row.values[2] > 0 && row.values[3] === null)
+        .map(row => row.date));
+      const daily = groupGoogleDeepdive(chartRows, 'date', 'date').map(item => {
+        const [spend, imp, clicks, conv, gmv] = item.values;
+        return {date: item.id, spend, imp, clicks, conv: missingConvDates.has(item.id) ? null : conv,
+          gmv, roas: spend > 0 && gmv !== null ? gmv / spend : null};
       });
       window.__platformDailySeries = daily.sort((a, b) => a.date.localeCompare(b.date));
       window.__platformDailyLabel = all ? 'Google Ads' : search ? 'Google Search' : 'Google PMax';
@@ -2763,7 +4316,7 @@
         ${renderGoogleRules()}
         ${daily.length ? `<section class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
           <h3 class="text-sm font-extrabold mb-2">Campaign theo ngày${campaign ? ' · ' + escapeHtml(campaign.name) : ''}</h3>
-          <div class="h-56"><canvas id="platform-daily-chart"></canvas></div></section>` : ''}
+          ${renderPlatformTrendChart()}</section>` : ''}
         ${legacy.length ? '<p class="text-xs text-slate-500">Đang hiển thị asset PMax từ tab cũ. Nạp báo cáo Google Deepdive để có chỉ số đúng theo từng cấp.</p>' : ''}
         ${renderGoogleLevel('Campaign', campaigns, 'campaign', campaign?.id,
           'Chưa có campaign trong khoảng ngày này. Kiểm tra Detailed Sync hoặc nạp 30 ngày Google Deepdive trong menu Google Sheet.', all, campaignComparison)}
@@ -2808,8 +4361,8 @@
       }
       const hasKeywordMapping = isSearchTerm && rawRows[0]?.[13] === 'Matched Keyword';
       if (keywordFilter) {
-        dataRows = dataRows.filter(row => String(row[13] || '').trim().toLowerCase() === keywordFilter.keyword.toLowerCase()
-          && (!keywordFilter.group || String(row[2] || '').trim() === keywordFilter.group));
+        dataRows = dataRows.filter(row => googleKeywordKey(row[13]) === googleKeywordKey(keywordFilter.keyword)
+          && (!keywordFilter.group || googleKeywordKey(row[2]) === googleKeywordKey(keywordFilter.group)));
       }
       const campSourceKey = isFb ? 'FB_Ads' : st.subSource;
       const campDataRows = isFb ? (state.masSheetConfig?.deepdive?.[campSourceKey] || []).slice(1) : dataRows;
@@ -2837,12 +4390,13 @@
         if (parsed.dt >= dFrom && parsed.dt <= dTo) {
           const cdKey = `${parsed.dt}|${parsed.campName}`;
           if (!campByDateMap[cdKey]) {
-            campByDateMap[cdKey] = { date: parsed.dt, camp: parsed.campName, spend: 0, imp: 0, clicks: 0, conv: 0, gmv: 0 };
+            campByDateMap[cdKey] = { date: parsed.dt, camp: parsed.campName, spend: 0, imp: 0, clicks: 0, conv: 0, gmv: 0, missingConv: false };
           }
           campByDateMap[cdKey].spend += parsed.spend;
           campByDateMap[cdKey].imp += parsed.imp;
           campByDateMap[cdKey].clicks += parsed.clicks;
           campByDateMap[cdKey].conv += parsed.conv;
+          if (parsed.clicks > 0 && !parsed.hasConv) campByDateMap[cdKey].missingConv = true;
           campByDateMap[cdKey].gmv += parsed.gmv;
 
           if (!curCampMap[parsed.campName]) {
@@ -2853,6 +4407,10 @@
           curCampMap[parsed.campName].clicks += parsed.clicks;
           curCampMap[parsed.campName].conv += parsed.conv;
           curCampMap[parsed.campName].gmv += parsed.gmv;
+          if (parsed.spend > 0 || parsed.clicks > 0) {
+            curCampMap[parsed.campName].missingConv ||= !parsed.hasConv;
+            curCampMap[parsed.campName].missingGmv ||= !parsed.hasGmv;
+          }
         }
         if (st.range !== 'ALL' && prevFrom && parsed.dt >= prevFrom && parsed.dt <= prevTo) {
           if (!prevCampMap[parsed.campName]) {
@@ -2968,11 +4526,13 @@
 
       const dailyChartAgg = {};
       campByDateRows.forEach((r) => {
-        if (!dailyChartAgg[r.date]) dailyChartAgg[r.date] = { date: r.date, spend: 0, gmv: 0, imp: 0, clicks: 0 };
+        if (!dailyChartAgg[r.date]) dailyChartAgg[r.date] = {date: r.date, spend: 0, gmv: 0, imp: 0, clicks: 0, conv: 0, missingConv: false};
         dailyChartAgg[r.date].spend += r.spend;
         dailyChartAgg[r.date].gmv += r.gmv;
         dailyChartAgg[r.date].imp += r.imp;
         dailyChartAgg[r.date].clicks += r.clicks;
+        dailyChartAgg[r.date].conv += r.conv;
+        dailyChartAgg[r.date].missingConv ||= r.missingConv;
       });
       if (isFb && st.selectedCampaign === 'ALL' && !st.search.trim()) {
         const aggregateRows = (state.masSheetConfig?.dailyAggRows || []).slice(1);
@@ -2981,13 +4541,15 @@
           if (!date || date < dFrom || date > dTo || row.length < 6) return;
           dailyChartAgg[date] = {
             date, spend: parseCsvNumber(row[1]), imp: parseCsvNumber(row[2]),
-            clicks: parseCsvNumber(row[3]), gmv: parseCsvNumber(row[5])
+            clicks: parseCsvNumber(row[3]), gmv: parseCsvNumber(row[5]),
+            conv: row[4] === '' || row[4] == null ? null : parseCsvNumber(row[4]),
+            missingConv: dailyChartAgg[date]?.missingConv
           };
         });
       }
       window.__platformDailySeries = Object.values(dailyChartAgg)
         .sort((a, b) => (a.date < b.date ? -1 : 1))
-        .map((d) => ({ ...d, roas: d.spend > 0 ? d.gmv / d.spend : 0 }));
+        .map(d => ({...d, conv: d.missingConv ? null : d.conv, roas: d.spend > 0 ? d.gmv / d.spend : 0}));
       window.__platformDailyLabel = isFb ? 'Facebook Ads' : 'Google Ads';
 
       const rules = googleChannel ? googleDeepdiveState.rules : st.rules;
@@ -3050,6 +4612,24 @@
         ...(isFb ? [['cpc', 'CPC ($)', '', '$']] : []),
         ['ctr', 'CTR', '%'], ['cvr', 'CVR', '%'],
         ...(!isFb ? [['cpc', 'CPC ($)', '', '$']] : [])];
+      const matrixRows = campList.filter(row => row.spend > 0);
+      const darkMatrix = state.theme === 'dark';
+      const matrixStyles = campaignMatrixStyles(matrixRows,
+        ['spend', 'gmv', 'roas', 'conv', 'aov', ...rateColumns.map(([key]) => key)], darkMatrix);
+      const renderMatrixCell = (row, column, suffix = '', prefix = '', delta = null) => {
+        const value = campaignMatrixValue(row, column);
+        const color = matrixStyles.get(column)?.get(value);
+        const formatted = value == null ? '—' : prefix + (column === 'conv' ? Math.round(value) : value.toFixed(2)) + suffix;
+        const deltaMarkup = value != null && delta != null
+          ? `<div>${renderAdsDelta(delta, column === 'cpm' || column === 'cpc')}</div>` : '';
+        const label = column === 'gmv' ? 'GMV' : column === 'conv' ? 'Orders' : column.toUpperCase();
+        return `<td data-metric="${label}" class="matrix-metric px-3 py-2 text-right tabular-nums"${color ? ` style="background-color:${color}"` : ''}>
+          <span class="font-semibold">${formatted}</span>${deltaMarkup}
+        </td>`;
+      };
+      const renderMatrixRates = row => rateColumns.map(([column, , suffix, prefix]) =>
+        renderMatrixCell(row, column, suffix, prefix, row.rateDeltas?.[column])).join('');
+
       const reportRateHeads = (section, classes) => rateColumns.map(([column, label]) =>
         reportHead(section, column, label, classes)).join('');
       const reportRateCells = (row, classes) => rateColumns.map(([column, , suffix, prefix]) =>
@@ -3172,52 +4752,61 @@
 
             <!-- CHART XU HƯỚNG -->
             <div class="p-4 border-b border-slate-100 dark:border-slate-800">
-              <div class="h-56">
-                <canvas id="platform-daily-chart"></canvas>
-              </div>
+              ${renderPlatformTrendChart()}
             </div>
 
             <!-- BẢNG 1A: HIỆU SUẤT TỪNG CAMPAIGN TRONG THỜI ĐIỂM ĐÃ CHỌN (NGAY SAU CHART, TRƯỚC BREAK BY DATE) -->
-            <div class="px-4 py-2.5 bg-indigo-50/40 dark:bg-indigo-950/20 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <span class="font-extrabold text-indigo-700 dark:text-indigo-300">1A. Tổng hợp Hiệu suất từng Campaign trong khoảng thời gian đã chọn (${campList.length})</span>
-              <span class="text-[11px] text-slate-400">Bấm vào dòng Campaign để lọc Break by Date & Creative bên dưới</span>
+            <div class="px-4 py-2.5 bg-indigo-50/40 dark:bg-indigo-950/20 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+              <span class="font-extrabold text-indigo-700 dark:text-indigo-300">1A. Hiệu suất campaign có chi tiêu trong kỳ (${matrixRows.length})</span>
+              ${renderCampaignMatrixLegend(darkMatrix)}
             </div>
-            <div class="overflow-x-auto max-h-72 border-b border-slate-200 dark:border-slate-800">
-              <table class="w-full text-left">
-                <thead class="bg-slate-50 dark:bg-slate-800/70 text-slate-500 sticky top-0">
-                  <tr>
+            <div class="mas-campaign-matrix border-b border-slate-200 dark:border-slate-800">
+              <table role="table" aria-label="Hiệu suất campaign có chi tiêu" class="w-full text-left">
+                <colgroup>
+                  <col style="width:22%">
+                  <col span="9">
+                  <col style="width:11%">
+                </colgroup>
+                <thead role="rowgroup" class="bg-slate-50 dark:bg-slate-800/70 text-slate-500">
+                  <tr role="row">
                     ${reportHead('campaign', 'camp', 'Campaign', 'px-4 py-2', 'asc')}
                     ${reportHead('campaign', 'spend', 'Spend ($)', 'px-3 py-2 text-right')}
                     ${!isFb ? reportRateHeads('campaign', 'px-3 py-2 text-right') : ''}
-                    ${reportHead('campaign', 'gmv', 'Reported GMV ($)', 'px-3 py-2 text-right')}
+                    ${reportHead('campaign', 'gmv', 'GMV ($)', 'px-3 py-2 text-right')}
                     ${reportHead('campaign', 'roas', 'ROAS', 'px-3 py-2 text-right')}
                     ${isFb ? reportRateHeads('campaign', 'px-3 py-2 text-right') : ''}
                     ${reportHead('campaign', 'conv', 'Orders', 'px-3 py-2 text-right')}
+                    ${reportHead('campaign', 'aov', 'AOV ($)', 'px-3 py-2 text-right')}
                     <th class="px-4 py-2 text-right">Giao việc</th>
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-                  ${sortReportRows(campList, tableKey + '-campaign', reportValue).map((c) => {
+                <tbody role="rowgroup" class="divide-y divide-slate-100 dark:divide-slate-800">
+                  ${sortReportRows(matrixRows, tableKey + '-campaign', campaignMatrixValue).map((c) => {
                     const isSelected = st.selectedCampaign === c.camp;
                     const encCamp = encodeURIComponent(c.camp);
                     return `
-                      <tr data-campaign="${escapeHtml(decodeURIComponent(encCamp))}" onclick="setPlatformReportCampaign(masPlatformDdState.selectedCampaign === this.dataset.campaign ? 'ALL' : this.dataset.campaign);" class="cursor-pointer transition ${isSelected ? 'bg-indigo-50/80 dark:bg-indigo-950/40' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'}">
-                        <td class="px-4 py-2 font-bold">
-                          ${isSelected ? '🎯 ' : ''}${escapeHtml(c.camp)}
+                      <tr role="row" data-campaign="${escapeHtml(decodeURIComponent(encCamp))}" onclick="${isFb ? 'openFbCampaignDrawer(this.dataset.campaign)' : "setPlatformReportCampaign(masPlatformDdState.selectedCampaign === this.dataset.campaign ? 'ALL' : this.dataset.campaign)"}" class="cursor-pointer transition ${isSelected ? 'bg-indigo-50/80 dark:bg-indigo-950/40' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'}">
+                        <td class="matrix-campaign px-4 py-2 font-bold">
+                           ${isSelected ? '🎯 ' : ''}${isFb
+                            ? `<button type="button" aria-haspopup="dialog" data-campaign="${escapeHtml(c.camp)}"
+                                onclick="event.stopPropagation(); openFbCampaignDrawer(this.dataset.campaign);"
+                                class="text-left text-indigo-700 hover:underline dark:text-indigo-300">${escapeHtml(c.camp)} <span aria-hidden="true">↗</span></button>`
+                            : escapeHtml(c.camp)}
                         </td>
-                        <td class="px-3 py-2 text-right font-semibold">$${c.spend.toFixed(2)} <div>${renderAdsDelta(c.spendDelta)}</div></td>
-                        ${!isFb ? reportRateCells(c, 'px-3 py-2 text-right') : ''}
-                        <td class="px-3 py-2 text-right font-bold text-emerald-600">$${c.gmv.toFixed(2)} <div>${renderAdsDelta(c.gmvDelta)}</div></td>
-                        <td class="px-3 py-2 text-right font-extrabold ${c.roas >= rules.scaleRoas ? 'text-emerald-600' : c.roas < rules.cutRoas ? 'text-rose-600' : ''}">${c.roas.toFixed(2)}x <div>${renderAdsDelta(c.roasDelta)}</div></td>
-                        ${isFb ? reportRateCells(c, 'px-3 py-2 text-right') : ''}
-                        <td class="px-3 py-2 text-right">${Math.round(c.conv)}</td>
-                        <td class="px-4 py-2 text-right whitespace-nowrap space-x-1" onclick="event.stopPropagation();">
+                        ${renderMatrixCell(c, 'spend', '', '$', c.spendDelta)}
+                        ${!isFb ? renderMatrixRates(c) : ''}
+                        ${renderMatrixCell(c, 'gmv', '', '$', c.gmvDelta)}
+                        ${renderMatrixCell(c, 'roas', 'x', '', c.roasDelta)}
+                        ${isFb ? renderMatrixRates(c) : ''}
+                        ${renderMatrixCell(c, 'conv')}
+                        ${renderMatrixCell(c, 'aov', '', '$')}
+                        <td class="matrix-actions-cell px-4 py-2 text-right" onclick="event.stopPropagation();"><div class="matrix-actions">
                           <button onclick="openPushMasTaskModal('${encCamp}', '${encodeURIComponent('Tối ưu Campaign')}', ${c.spend.toFixed(2)}, ${c.roas.toFixed(2)})" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold">+ Task</button>
                           <button onclick="openPushMasContentModal('${encCamp}', ${c.roas.toFixed(2)}, '${defaultChannel}')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 text-[10px] font-bold">+ Brief</button>
-                        </td>
+                        </div></td>
                       </tr>
                     `;
-                  }).join('') || `<tr><td colspan="10" class="px-4 py-6 text-center text-slate-400">Chưa có dữ liệu Campaign trong khoảng đã chọn.</td></tr>`}
+                  }).join('') || `<tr><td colspan="11" class="matrix-empty px-4 py-6 text-center text-slate-400">Không có campaign phát sinh chi tiêu trong kỳ đã chọn.</td></tr>`}
                 </tbody>
               </table>
             </div>
@@ -3322,6 +4911,15 @@
               ${keywordFilter ? `<strong>Keyword: ${escapeHtml(keywordFilter.keyword)}</strong> <button type="button" onclick="clearGoogleTermKeyword()" class="text-indigo-700 dark:text-indigo-300 underline">Bỏ lọc keyword</button>` : ''}
               ${!hasKeywordMapping ? '<span class="text-slate-500">Chưa có dữ liệu keyword kích hoạt. Chạy mục Google Search Term — nạp keyword trong Sheet rồi bấm Tải lại Search Term.</span>' : ''}
             </div>` : ''}
+            ${isFb ? `
+              <div class="p-4">${renderFbDemographicOverview(
+                buildFbDrawerRows(st.selectedCampaign, st.subSource, dFrom, dTo, false).groups.values(),
+                'main-' + st.subSource, st.selectedCampaign === 'ALL', st.subSource,
+                {campaign:st.selectedCampaign, from:dFrom, to:dTo})}</div>
+              <details data-fb-details-scope="main-${st.subSource}" ${selectedCreativeObj || fbDemoOverviewState['main-' + st.subSource]?.detailsOpen ? 'open' : ''}
+                ontoggle="if (this.isConnected) fbDemoOverviewState[this.dataset.fbDetailsScope].detailsOpen = this.open">
+                <summary class="cursor-pointer border-t border-slate-100 px-4 py-3 text-xs font-semibold dark:border-slate-800">Xem bảng chi tiết từng content</summary>
+            ` : ''}
             ${selectedCreativeObj ? `
               <div class="p-4 bg-indigo-50/70 dark:bg-indigo-950/30 border-b border-indigo-200 dark:border-indigo-800 space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3391,7 +4989,11 @@
                     return `
                       <tr onclick="toggleSelectCreativeKey('${encKey}')" class="cursor-pointer transition align-top ${isRowSelected ? 'bg-indigo-50/80 dark:bg-indigo-950/40' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'}">
                         <td class="px-4 py-2.5 min-w-[240px] max-w-[360px] whitespace-normal break-words">
-                          <div class="font-bold leading-snug">${isRowSelected ? '📅 ' : ''}${escapeHtml(it.name)}</div>
+                          <div class="font-bold leading-snug">${isKeyword
+                            ? `<button type="button" data-keyword="${escapeHtml(it.name)}" data-campaign="${escapeHtml(it.campName)}"
+                                data-group="${escapeHtml(it.adGroup)}" onclick="event.stopPropagation();openTermsForKeyword(this);"
+                                class="text-left text-indigo-700 hover:underline dark:text-indigo-300">${escapeHtml(it.name)} ↗</button>`
+                            : (isRowSelected ? '📅 ' : '') + escapeHtml(it.name)}</div>
                           <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(it.camp)}${it.adGroup ? ' · ' + escapeHtml(it.adGroup) : ''}</div>
                         </td>
                         ${isSearchTerm ? `<td class="px-3 py-2.5">
@@ -3417,25 +5019,81 @@
                 </tbody>
               </table>
             </div>
+            ${isFb ? '</details>' : ''}
           </div>
         </div>
       `;
     }
 
     function renderPlatformDailyChart() {
-      if (typeof Chart === 'undefined' || !window.__platformDailySeries) return;
+      platformDailyChartInstance?.destroy();
+      platformDailyChartInstance = null;
       const canvas = document.getElementById('platform-daily-chart');
       if (!canvas) return;
-      if (platformDailyChartInstance) {
-        platformDailyChartInstance.destroy();
-        platformDailyChartInstance = null;
-      }
-      const series = window.__platformDailySeries;
-      if (!series.length) return;
+      const series = window.__platformDailySeries || [];
+      const empty = document.getElementById('platform-daily-empty');
+      canvas.hidden = !series.length;
+      empty.hidden = series.length > 0;
+      canvas.setAttribute('aria-label', PLATFORM_CHART_VIEWS[platformDailyView].caption + ' theo ngày');
+      if (typeof Chart === 'undefined' || !series.length) return;
       const labelPrefix = window.__platformDailyLabel || 'Ads';
       const isDark = state.theme === 'dark';
       const gridColor = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(148,163,184,0.22)';
       const tickColor = isDark ? '#94a3b8' : '#64748b';
+
+      if (platformDailyView === 'efficiency') {
+        const purple = isDark ? '#c4b5fd' : '#6d28d9';
+        const amber = isDark ? '#fbbf24' : '#b45309';
+        const green = isDark ? '#34d399' : '#047857';
+        const line = (label, color, value, style = {}) => ({
+          type: 'line', label, borderColor: color, backgroundColor: color, data: series.map(value),
+          yAxisID: 'y1', borderWidth: 2, pointRadius: series.length > 35 ? 1 : 2.5,
+          spanGaps: false, ...style
+        });
+        const datasets = [
+          {type: 'bar', label: 'CPM', data: series.map(d => adsRatio(d.spend, d.imp, 1000)),
+            backgroundColor: isDark ? 'rgba(196,181,253,0.44)' : 'rgba(139,92,246,0.27)',
+            borderColor: purple, borderWidth: 1, borderRadius: 4, maxBarThickness: 32,
+            yAxisID: 'y', order: 2},
+          line('CTR', amber, d => adsRatio(d.clicks, d.imp, 100)),
+          line('CVR', green, d => adsRatio(d.conv, d.clicks, 100),
+            {borderDash: [5, 4], pointStyle: 'triangle'})
+        ].filter(dataset => dataset.data.some(Number.isFinite));
+        if (!datasets.length) {
+          canvas.hidden = true;
+          empty.hidden = false;
+          return;
+        }
+        const labels = series.map(d => d.date);
+        const hasAxis = id => datasets.some(dataset => dataset.yAxisID === id);
+        const axis = (position, title, color, format) => ({
+          position, beginAtZero: true,
+          title: {display: true, text: title, color},
+          grid: position === 'left' ? {color: gridColor} : {drawOnChartArea: false},
+          ticks: {color, maxTicksLimit: 6, callback: format}
+        });
+        platformDailyChartInstance = new Chart(canvas, {
+          type: 'line', data: {labels, datasets},
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            interaction: {mode: 'index', intersect: false},
+            plugins: {
+              legend: {labels: {color: tickColor, font: {size: 11, weight: 'bold'}}},
+              tooltip: {callbacks: {label: ({dataset, parsed}) => {
+                const value = parsed.y.toFixed(2);
+                return dataset.label + ' · ' + (dataset.yAxisID === 'y' ? '$' + value : value + '%');
+              }}}
+            },
+            scales: {
+              x: {grid: {display: false}, ticks: {color: tickColor, maxTicksLimit: 14, maxRotation: 0,
+                callback(value) { return this.getLabelForValue(value).slice(5); }}},
+              y: {...axis('left', 'CPM', purple, value => '$' + value), display: hasAxis('y')},
+              ...(hasAxis('y1') ? {y1: axis('right', 'CTR / CVR', tickColor, value => value + '%')} : {})
+            }
+          }
+        });
+        return;
+      }
 
       platformDailyChartInstance = new Chart(canvas, {
         type: 'bar',
@@ -3445,7 +5103,7 @@
             {
               type: 'line',
               label: `${labelPrefix} Reported GMV ($)`,
-              data: series.map((d) => Number(d.gmv.toFixed(2))),
+              data: series.map((d) => d.gmv == null ? null : Number(d.gmv.toFixed(2))),
               borderColor: '#10b981',
               backgroundColor: 'rgba(16, 185, 129, 0.14)',
               borderWidth: 2.5,
@@ -3456,7 +5114,7 @@
             {
               type: 'bar',
               label: `${labelPrefix} Spend ($)`,
-              data: series.map((d) => Number(d.spend.toFixed(2))),
+              data: series.map((d) => d.spend == null ? null : Number(d.spend.toFixed(2))),
               backgroundColor: labelPrefix.includes('Facebook') ? '#6366f1' : '#f59e0b',
               borderRadius: 4,
               yAxisID: 'y'
@@ -3464,7 +5122,7 @@
             {
               type: 'line',
               label: 'ROAS (x)',
-              data: series.map((d) => Number(d.roas.toFixed(2))),
+              data: series.map((d) => d.roas == null ? null : Number(d.roas.toFixed(2))),
               borderColor: '#ec4899',
               borderDash: [4, 4],
               borderWidth: 2,
