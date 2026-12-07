@@ -25,6 +25,35 @@
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
     .no-select { user-select: none; -webkit-user-select: none; }
+    .sidebar-desktop-control { display: none; }
+    @media (min-width: 1024px) {
+      #sidebar { width: var(--sidebar-width, 256px); }
+      #sidebar-toggle { display: inline-flex; }
+      #sidebar-resize {
+        display: block;
+        position: absolute;
+        inset: 0 -5px 0 auto;
+        width: 10px;
+        cursor: col-resize;
+        touch-action: none;
+      }
+      #sidebar-resize::after {
+        content: '';
+        position: absolute;
+        inset: 0 4px;
+        background: #6366f1;
+        opacity: 0;
+      }
+      #sidebar-resize:hover::after, #sidebar-resize:focus-visible::after,
+      #sidebar[data-resizing] #sidebar-resize::after { opacity: 1; }
+      #sidebar[data-compact="true"] { width: 64px; }
+      #sidebar[data-compact="true"] :is(#sidebar-brand, #sidebar-footer, .sidebar-nav-label, .sidebar-collapse-icon),
+      #sidebar[data-compact="false"] .sidebar-expand-icon { display: none; }
+      #sidebar[data-compact="true"] .sidebar-header { justify-content: center; }
+      #sidebar[data-compact="true"] #sidebar-nav { padding-inline: 8px; }
+      #sidebar[data-compact="true"] #sidebar-nav button { justify-content: center; padding-inline: 0; }
+      body:has(#sidebar[data-resizing]) { user-select: none; cursor: col-resize; }
+    }
     .mas-date-filter {
       position: sticky;
       top: calc(var(--mas-header-height, 4rem) + 0.5rem);
@@ -112,15 +141,21 @@
     <div id="sidebar-overlay" class="fixed inset-0 bg-slate-900/50 z-30 hidden lg:hidden" onclick="toggleMobileSidebar(false)"></div>
 
     <!-- Sidebar -->
-    <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0 shrink-0">
-      <div class="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
+    <aside id="sidebar" data-compact="false" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0 shrink-0">
+      <div class="sidebar-header p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1">
+        <div id="sidebar-brand" class="flex items-center gap-2.5">
           <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-emerald-500 flex items-center justify-center text-white font-extrabold text-xs shadow-sm">M×E</div>
           <div>
             <div class="text-xs font-extrabold tracking-tight">MAS × Eco</div>
             <div class="text-[10px] text-slate-400">Command Center</div>
           </div>
         </div>
+        <button id="sidebar-toggle" type="button" aria-controls="sidebar-nav sidebar-footer" aria-expanded="true"
+          aria-label="Thu gọn thanh bên" title="Thu gọn thanh bên" onclick="toggleDesktopSidebar()"
+          class="sidebar-desktop-control shrink-0 items-center justify-center rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">
+          <span class="sidebar-collapse-icon"><i data-lucide="panel-left-close" class="w-4 h-4" aria-hidden="true"></i></span>
+          <span class="sidebar-expand-icon"><i data-lucide="panel-left-open" class="w-4 h-4" aria-hidden="true"></i></span>
+        </button>
         <button onclick="toggleMobileSidebar(false)" class="lg:hidden p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
@@ -128,7 +163,7 @@
 
       <nav id="sidebar-nav" class="flex-1 p-3 space-y-1 overflow-y-auto"></nav>
 
-      <div class="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+      <div id="sidebar-footer" class="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
         <div id="cloud-sync-badge" class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-[10px] text-slate-500 flex items-center justify-between">
           <span>Cloud Auto-Save</span>
           <span id="cloud-sync-time" class="font-semibold text-emerald-600 dark:text-emerald-400">Sẵn sàng</span>
@@ -153,7 +188,7 @@
             <input type="file" accept=".json" onchange="importJson(event)" class="hidden" />
           </label>
         </div>
-        <div class="flex items-center justify-between pt-1">
+        <div class="flex flex-wrap items-center justify-between pt-1">
           <button onclick="toggleTheme()" class="px-2.5 py-1.5 rounded-xl text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5">
             <i id="theme-icon" data-lucide="moon" class="w-3.5 h-3.5"></i>
             <span id="theme-label">Dark Mode</span>
@@ -165,6 +200,11 @@
           </div>
         </div>
       </div>
+      <div id="sidebar-resize" class="sidebar-desktop-control" role="separator" tabindex="0" aria-orientation="vertical"
+        aria-controls="sidebar" aria-label="Chỉnh độ rộng thanh bên" aria-valuemin="64" aria-valuemax="420" aria-valuenow="256"
+        title="Kéo để chỉnh độ rộng thanh bên" onpointerdown="startSidebarResize(event)" onpointermove="moveSidebarResize(event)"
+        onpointerup="finishSidebarResize(event)" onlostpointercapture="finishSidebarResize(event)" onpointercancel="finishSidebarResize(event)"
+        onkeydown="resizeSidebarWithKeyboard(event)"></div>
     </aside>
 
     <!-- Main Content -->
@@ -735,6 +775,90 @@
       sb.classList.toggle('-translate-x-full', !open);
       ov.classList.toggle('hidden', !open);
     }
+
+    const sidebarLayoutKey = 'mas_eco_sidebar_layout';
+    const sidebarCompactWidth = 64;
+    const sidebarMinWidth = 220;
+    const sidebarMaxWidth = 420;
+    let sidebarLayout = {width:256, compact:false};
+    let sidebarDrag = null;
+    try {
+      const saved = JSON.parse(localStorage.getItem(sidebarLayoutKey) || 'null');
+      if (Number.isFinite(saved?.width)) {
+        sidebarLayout = {width:clampSidebarWidth(saved.width), compact:saved.compact === true};
+      }
+    } catch (_) {}
+    applySidebarLayout();
+
+    function clampSidebarWidth(width) {
+      return Math.min(sidebarMaxWidth, Math.max(sidebarMinWidth, Math.round(width)));
+    }
+
+    function applySidebarLayout(save = false) {
+      const sidebar = document.getElementById('sidebar');
+      if (!sidebar) return;
+      const {width,compact} = sidebarLayout;
+      sidebar.dataset.compact = String(compact);
+      sidebar.style.setProperty('--sidebar-width', width + 'px');
+      const toggle = document.getElementById('sidebar-toggle');
+      const label = compact ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên';
+      toggle.title = label;
+      toggle.setAttribute('aria-label', label);
+      toggle.setAttribute('aria-expanded', String(!compact));
+      const handle = document.getElementById('sidebar-resize');
+      handle.setAttribute('aria-valuenow', compact ? sidebarCompactWidth : width);
+      if (save) {
+        try { localStorage.setItem(sidebarLayoutKey, JSON.stringify(sidebarLayout)); } catch (_) {}
+      }
+    }
+
+    function toggleDesktopSidebar() {
+      sidebarLayout.compact = !sidebarLayout.compact;
+      applySidebarLayout(true);
+    }
+
+    function startSidebarResize(event) {
+      if (event.button !== 0 || sidebarDrag) return;
+      sidebarDrag = {pointer:event.pointerId, x:event.clientX, ...sidebarLayout};
+      event.currentTarget.setPointerCapture(event.pointerId);
+      document.getElementById('sidebar').setAttribute('data-resizing','');
+    }
+
+    function moveSidebarResize(event) {
+      if (sidebarDrag?.pointer !== event.pointerId) return;
+      const startWidth = sidebarDrag.compact ? sidebarCompactWidth : sidebarDrag.width;
+      const width = startWidth + event.clientX - sidebarDrag.x;
+      const compact = width < 160;
+      sidebarLayout = {width:compact ? sidebarDrag.width : clampSidebarWidth(width), compact};
+      applySidebarLayout();
+    }
+
+    function finishSidebarResize(event) {
+      if (sidebarDrag?.pointer !== event.pointerId) return;
+      if (event.type !== 'pointerup') {
+        sidebarLayout = {width:sidebarDrag.width, compact:sidebarDrag.compact};
+      }
+      sidebarDrag = null;
+      document.getElementById('sidebar').removeAttribute('data-resizing');
+      applySidebarLayout(event.type === 'pointerup');
+    }
+
+    function resizeSidebarWithKeyboard(event) {
+      if (!['Home','End','ArrowLeft','ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      if (event.key === 'Home' || (event.key === 'ArrowLeft' && sidebarLayout.width === sidebarMinWidth)) {
+        sidebarLayout.compact = true;
+      } else if (event.key === 'End') {
+        sidebarLayout = {width:sidebarMaxWidth, compact:false};
+      } else if (!sidebarLayout.compact) {
+        const step = event.key === 'ArrowRight' ? 16 : -16;
+        sidebarLayout.width = clampSidebarWidth(sidebarLayout.width + step);
+      } else if (event.key === 'ArrowRight') {
+        sidebarLayout.compact = false;
+      }
+      applySidebarLayout(true);
+    }
+
     function toggleTheme() { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); saveState(true); }
     function applyTheme() {
       const isDark = state.theme === 'dark';
@@ -1247,9 +1371,9 @@
       nav.innerHTML = items.map((it) => {
         const active = state.activeTab === it.id || (it.id === 'overview' && state.activeTab === 'tasks_issues');
         return `
-          <button onclick="switchTab('${it.id}')" class="w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${active ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}">
-            <i data-lucide="${it.icon}" class="w-4 h-4"></i>
-            <span class="truncate">${it.label}</span>
+          <button onclick="switchTab('${it.id}')" aria-label="${it.label}" title="${it.label}" ${active ? 'aria-current="page"' : ''} class="w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2.5 transition-colors ${active ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}">
+            <i data-lucide="${it.icon}" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+            <span class="sidebar-nav-label truncate">${it.label}</span>
           </button>
         `;
       }).join('');
@@ -2516,6 +2640,9 @@
     // FB DEEPDIVE & GG DEEPDIVE
     // Luồng: Chart -> Hiệu suất từng Campaign trong kỳ -> Break by Date -> Issue -> Deepdive Chi tiết (Click Creative xem Break by Date)
     // =========================================================================
+    const FB_RULES_KEY = 'mas_fb_deepdive_rules';
+    const FB_DEFAULT_RULES = {minSpend: 100, zeroOrderCutSpend: 20, cutRoas: 2, scaleRoas: 5};
+
     let masPlatformDdState = {
       platform: 'FB',
       subSource: 'FB_Ads',
@@ -2527,12 +2654,7 @@
       selectedCreativeKey: null,
       filter: 'ALL',
       search: '',
-      rules: {
-        minSpend: 15,
-        scaleRoas: 3.5,
-        cutRoas: 1.8,
-        zeroOrderCutSpend: 20
-      }
+      rules: loadPerformanceRules(FB_RULES_KEY, FB_DEFAULT_RULES)
     };
     let platformDailyChartInstance = null;
     let platformDailyView = 'revenue';
@@ -3504,48 +3626,51 @@
     const GOOGLE_RULES_KEY = 'mas_google_deepdive_rules';
     const GOOGLE_DEFAULT_RULES = {minSpend: 15, zeroOrderCutSpend: 20, cutRoas: 1.8, scaleRoas: 3.5};
 
-    function loadGoogleRules() {
+    function loadPerformanceRules(storageKey, defaults) {
       let saved;
-      try { saved = JSON.parse(localStorage.getItem(GOOGLE_RULES_KEY) || 'null'); } catch (_) {}
-      const rules = {...GOOGLE_DEFAULT_RULES};
+      try { saved = JSON.parse(localStorage.getItem(storageKey) || 'null'); } catch (_) {}
+      const rules = {...defaults};
       Object.keys(rules).forEach(key => {
         if (Number.isFinite(saved?.[key]) && saved[key] >= 0) rules[key] = saved[key];
       });
-      return rules.cutRoas <= rules.scaleRoas ? rules : {...GOOGLE_DEFAULT_RULES};
+      return rules.cutRoas <= rules.scaleRoas ? rules : {...defaults};
     }
 
-    function updateGoogleRule(key, input) {
+    function updatePerformanceRule(isFb, key, input) {
+      const report = isFb ? masPlatformDdState : googleDeepdiveState;
+      const storageKey = isFb ? FB_RULES_KEY : GOOGLE_RULES_KEY;
       const value = input.valueAsNumber;
       if (!Number.isFinite(value) || value < 0) {
         input.setCustomValidity('Nhập một số từ 0 trở lên.');
         input.reportValidity();
         return;
       }
-      const rules = {...googleDeepdiveState.rules, [key]: value};
+      const rules = {...report.rules, [key]: value};
       if (rules.cutRoas > rules.scaleRoas) {
         input.setCustomValidity('Ngưỡng CUT phải nhỏ hơn hoặc bằng ngưỡng SCALE.');
         input.reportValidity();
         return;
       }
-      googleDeepdiveState.rules = rules;
-      try { localStorage.setItem(GOOGLE_RULES_KEY, JSON.stringify(rules)); } catch (_) {}
+      report.rules = rules;
+      try { localStorage.setItem(storageKey, JSON.stringify(rules)); } catch (_) {}
       render();
     }
 
-    function renderGoogleRules() {
-      const rules = googleDeepdiveState.rules;
-      return `<section aria-label="Rule Google Ads" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3">
+    function renderPerformanceRules(isFb = false) {
+      const rules = (isFb ? masPlatformDdState : googleDeepdiveState).rules;
+      const title = isFb ? 'Rule Facebook Ads' : 'Rule Google Ads';
+      return `<section aria-label="${title}" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-3">
         <div class="flex flex-wrap items-center gap-2 text-xs">
-          <h3 class="font-extrabold mr-1">Rule Google Ads</h3>
+          <h3 class="font-extrabold mr-1">${title}</h3>
           ${[
             ['minSpend', 'Spend tối thiểu', '$'],
-            ['zeroOrderCutSpend', 'CUT khi 0 chuyển đổi và Spend ≥', '$'],
+            ['zeroOrderCutSpend', isFb ? 'CUT khi 0 đơn và Spend ≥' : 'CUT khi 0 chuyển đổi và Spend ≥', '$'],
             ['cutRoas', 'CUT khi ROAS <', 'x'],
             ['scaleRoas', 'SCALE khi ROAS ≥', 'x']
           ].map(([key,label,unit]) => `<label class="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
             <span>${escapeHtml(label)}</span>
             <input type="number" min="0" step="any" required value="${rules[key]}" oninput="this.setCustomValidity('')"
-              onchange="updateGoogleRule('${key}',this)" class="w-14 bg-transparent font-bold text-right tabular-nums" />
+              onchange="updatePerformanceRule(${isFb},'${key}',this)" class="w-14 bg-transparent font-bold text-right tabular-nums" />
             <span>${unit}</span>
           </label>`).join('')}
         </div>
@@ -3572,7 +3697,7 @@
 
     const googleDeepdiveState = {
       view: 'all', report: 'campaigns', range: 'L7D', from: offsetDate(-7), to: offsetDate(-1), compareMode: 'PREV',
-      campaign: '', group: '', ad: '', reportCampaign: 'ALL', termKeyword: null, rules: loadGoogleRules()
+      campaign: '', group: '', ad: '', reportCampaign: 'ALL', termKeyword: null, rules: loadPerformanceRules(GOOGLE_RULES_KEY, GOOGLE_DEFAULT_RULES)
     };
 
     const GOOGLE_DEEPDIVE_LEGACY_REPORTS = {
@@ -4237,7 +4362,7 @@
       </div>`;
       const oldReport = GOOGLE_DEEPDIVE_LEGACY_REPORTS[st.report];
       if (oldReport) {
-        return `<div class="space-y-4">${nav}${subnav}${renderGoogleRules()}${renderPlatformDeepdive('GG', oldReport, channel)}</div>`;
+        return `<div class="space-y-4">${nav}${subnav}${renderPerformanceRules()}${renderPlatformDeepdive('GG', oldReport, channel)}</div>`;
       }
 
       const {dFrom, dTo} = getPlatformDateBounds(st);
@@ -4316,7 +4441,7 @@
             </select><span class="text-slate-500">${prevFrom} → ${prevTo}</span>` : ''}
           </div>
         </div>
-        ${renderGoogleRules()}
+        ${renderPerformanceRules()}
         ${daily.length ? `<section class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
           <h3 class="text-sm font-extrabold mb-2">Campaign theo ngày${campaign ? ' · ' + escapeHtml(campaign.name) : ''}</h3>
           ${renderPlatformTrendChart()}</section>` : ''}
@@ -4616,6 +4741,8 @@
         ['ctr', 'CTR', '%'], ['cvr', 'CVR', '%'],
         ...(!isFb ? [['cpc', 'CPC ($)', '', '$']] : [])];
       const matrixRows = campList.filter(row => row.spend > 0);
+      const campaignBadge = row => performanceRuleBadge(row.spend, campaignMatrixValue(row,'conv'),
+        campaignMatrixValue(row,'roas'), rules, true);
       const darkMatrix = state.theme === 'dark';
       const matrixStyles = campaignMatrixStyles(matrixRows,
         ['spend', 'gmv', 'roas', 'conv', 'aov', ...rateColumns.map(([key]) => key)], darkMatrix);
@@ -4711,23 +4838,8 @@
             </div>
           </div>
 
+          ${isFb ? renderPerformanceRules(true) : ''}
           <div class="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              ${googleChannel ? '' : `<div class="flex flex-wrap items-center gap-2">
-                <span class="font-bold text-slate-500">Rule:</span>
-                <label class="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
-                  <span>Min $</span>
-                  <input type="number" value="${rules.minSpend}" onchange="masPlatformDdState.rules.minSpend=Number(this.value)||0; render();" class="w-11 bg-transparent font-bold text-right" />
-                </label>
-                <label class="flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
-                  <span>Scale ≥</span>
-                  <input type="number" step="0.1" value="${rules.scaleRoas}" onchange="masPlatformDdState.rules.scaleRoas=Number(this.value)||0; render();" class="w-11 bg-transparent font-bold text-right" />x
-                </label>
-                <label class="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/40 px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300">
-                  <span>Cut &lt;</span>
-                  <input type="number" step="0.1" value="${rules.cutRoas}" onchange="masPlatformDdState.rules.cutRoas=Number(this.value)||0; render();" class="w-11 bg-transparent font-bold text-right" />x
-                </label>
-              </div>
-`}
               <input value="${escapeHtml(st.search)}" oninput="masPlatformDdState.search=this.value; render();" placeholder="Tìm campaign / ad / keyword / product..." class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-64" />
           </div>
 
@@ -4768,6 +4880,7 @@
                 <colgroup>
                   <col style="width:22%">
                   <col span="9">
+                  ${isFb ? '<col style="width:7%">' : ''}
                   <col style="width:11%">
                 </colgroup>
                 <thead role="rowgroup" class="bg-slate-50 dark:bg-slate-800/70 text-slate-500">
@@ -4780,11 +4893,14 @@
                     ${isFb ? reportRateHeads('campaign', 'px-3 py-2 text-right') : ''}
                     ${reportHead('campaign', 'conv', 'Orders', 'px-3 py-2 text-right')}
                     ${reportHead('campaign', 'aov', 'AOV ($)', 'px-3 py-2 text-right')}
+                    ${isFb ? reportHead('campaign', 'rule', 'Rule', 'px-3 py-2', 'asc') : ''}
                     <th class="px-4 py-2 text-right">Giao việc</th>
                   </tr>
                 </thead>
                 <tbody role="rowgroup" class="divide-y divide-slate-100 dark:divide-slate-800">
-                  ${sortReportRows(matrixRows, tableKey + '-campaign', campaignMatrixValue).map((c) => {
+                  ${sortReportRows(matrixRows, tableKey + '-campaign', (row,column) =>
+                    column === 'rule' ? campaignBadge(row).type : campaignMatrixValue(row,column)).map((c) => {
+                    const badge = isFb ? campaignBadge(c) : null;
                     const isSelected = st.selectedCampaign === c.camp;
                     const encCamp = encodeURIComponent(c.camp);
                     return `
@@ -4803,13 +4919,15 @@
                         ${isFb ? renderMatrixRates(c) : ''}
                         ${renderMatrixCell(c, 'conv')}
                         ${renderMatrixCell(c, 'aov', '', '$')}
+                        ${badge ? `<td class="matrix-metric px-3 py-2" data-metric="Rule"><span title="${escapeHtml(badge.text)}"
+                          class="inline-block px-2 py-1 rounded-lg font-bold ${badge.cls}">${badge.type || badge.text}</span></td>` : ''}
                         <td class="matrix-actions-cell px-4 py-2 text-right" onclick="event.stopPropagation();"><div class="matrix-actions">
                           <button onclick="openPushMasTaskModal('${encCamp}', '${encodeURIComponent('Tối ưu Campaign')}', ${c.spend.toFixed(2)}, ${c.roas.toFixed(2)})" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[10px] font-bold">+ Task</button>
                           <button onclick="openPushMasContentModal('${encCamp}', ${c.roas.toFixed(2)}, '${defaultChannel}')" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 text-[10px] font-bold">+ Brief</button>
                         </div></td>
                       </tr>
                     `;
-                  }).join('') || `<tr><td colspan="11" class="matrix-empty px-4 py-6 text-center text-slate-400">Không có campaign phát sinh chi tiêu trong kỳ đã chọn.</td></tr>`}
+                  }).join('') || `<tr><td colspan="${isFb ? 12 : 11}" class="matrix-empty px-4 py-6 text-center text-slate-400">Không có campaign phát sinh chi tiêu trong kỳ đã chọn.</td></tr>`}
                 </tbody>
               </table>
             </div>
@@ -5416,9 +5534,9 @@
 
     function collectShopFunnelPeriods(source, periods) {
       const dates = Object.keys(source.days).sort();
-      return periods.map(([from,to]) => {
+      return periods.map(([from,to,included]) => {
         const totals = new Map();
-        const matched = dates.filter(date => from && date >= from && date <= to);
+        const matched = dates.filter(date => from && date >= from && date <= to && (!included || included.has(date)));
         for (const date of matched) {
           const row = source.days[date];
           for (let i=0; i<row.length; i+=5) {
@@ -5462,9 +5580,9 @@
         if (!order || !title || qty <= 0) continue;
         const key = shopProductIdentity(title,row[idColumn],idsByTitle);
         const line = JSON.stringify([date, order, key, shopProductTitleKey(title), qty, revenue]);
-        periods.forEach(([from,to], index) => {
+        periods.forEach(([from,to,included], index) => {
           const {products,lines} = results[index];
-          if (!from || date < from || date > to || lines.has(line)) return;
+          if (!from || date < from || date > to || (included && !included.has(date)) || lines.has(line)) return;
           lines.add(line);
           if (!products.has(key)) products.set(key,{title,revenue:0,qty:0,orders:new Set()});
           const product = products.get(key);
@@ -5476,21 +5594,59 @@
       return {first,last, products:results.map(result => result.products)};
     }
 
+    function shopProductComparison(current, previous, availableDates) {
+      const [from,to] = current;
+      const [prevFrom,prevTo] = previous;
+      if (!prevFrom) return {periods:[current,[]], currentIndex:0, note:''};
+      const dayMs = 86400000;
+      const daysIn = ([start,end]) => {
+        const first = Date.parse(start);
+        const last = Date.parse(end);
+        const days = [];
+        for (let time = first; time <= last; time += dayMs) days.push(new Date(time).toISOString().slice(0,10));
+        return days;
+      };
+      const currentDays = daysIn(current);
+      const previousDays = daysIn(previous);
+      if (currentDays.every(date => availableDates.has(date)) && previousDays.every(date => availableDates.has(date))) {
+        return {periods:[current,previous], currentIndex:0, note:''};
+      }
+      const matchedCurrent = [];
+      const matchedPrevious = [];
+      currentDays.forEach((date,index) => {
+        const priorDay = previousDays[index];
+        if (!availableDates.has(date) || !availableDates.has(priorDay)) return;
+        matchedCurrent.push(date);
+        matchedPrevious.push(priorDay);
+      });
+      if (!matchedCurrent.length) return {periods:[current,[]], currentIndex:0, note:'thiếu dữ liệu ở các ngày tương ứng của hai kỳ'};
+      const bounds = dates => [dates[0],dates.at(-1),new Set(dates)];
+      const label = dates => dates.length === 1 ? dates[0] : `${dates[0]} → ${dates.at(-1)}`;
+      return {
+        periods:[current,bounds(matchedPrevious),bounds(matchedCurrent)],
+        currentIndex:2,
+        note:`${label(matchedCurrent)} so với ${label(matchedPrevious)} (${matchedCurrent.length} ngày mỗi kỳ)`
+      };
+    }
+
     function renderShopProductPerformance(raw, from, to, idColumn = -1) {
       const range = shopMixState.range;
       if (!from || !to || from > to) return '<p class="text-slate-500">Chọn khoảng ngày hợp lệ để xem hiệu suất sản phẩm.</p>';
       const {prevFrom,prevTo} = range === 'ALL' ? {} : getAdsComparisonBounds(from,to,shopMixState.compareMode);
-      const periods = [[from,to],[prevFrom,prevTo]];
+      const current = [from,to], previousPeriod = [prevFrom,prevTo];
       const {titles,days,idsByTitle,titlesById,aliasesById} = getShopProductTraffic();
-      const sales = collectShopProductPeriods(raw, periods, idColumn, idsByTitle);
       const funnelSource = getShopProductFunnel();
-      const funnel = collectShopFunnelPeriods(funnelSource,periods);
       const trafficDays = Object.keys(days).sort();
       const gaStart = trafficDays[0], gaEnd = trafficDays.at(-1);
-      const inPeriod = (date,[start,end]) => start && date >= start && date <= end;
-      const traffic = periods.map(period => {
+      const salesDates = new Set(raw.map(row => normalizeDateToISO(row[0])).filter(Boolean));
+      const salesComparison = shopProductComparison(current,previousPeriod,salesDates);
+      const trafficComparison = shopProductComparison(current,previousPeriod,new Set(trafficDays));
+      const funnelComparison = shopProductComparison(current,previousPeriod,new Set(Object.keys(funnelSource.days)));
+      const sales = collectShopProductPeriods(raw,salesComparison.periods,idColumn,idsByTitle);
+      const funnel = collectShopFunnelPeriods(funnelSource,funnelComparison.periods);
+      const traffic = trafficComparison.periods.map(([start,end,included]) => {
         const totals = new Map();
-        const matched = trafficDays.filter(date => inPeriod(date,period));
+        const matched = trafficDays.filter(date => start && date >= start && date <= end && (!included || included.has(date)));
         for (const day of matched) {
           const data = days[day];
           for (let i=0; i<data.length; i+=2) {
@@ -5498,8 +5654,7 @@
             totals.set(index, (totals.get(index) || 0) + data[i+1]);
           }
         }
-        const length = (Date.parse(period[1])-Date.parse(period[0]))/86400000 + 1;
-        return {totals, available:matched.length>0, complete:matched.length===length};
+        return {totals, available:matched.length>0};
       });
       const keyIndex = new Map(titles.map((title,i) => [shopProductIdentity(title,'',idsByTitle),i]));
       const names = new Map();
@@ -5522,22 +5677,21 @@
         }
       }
 
-      const salesAvailable = periods.map(([start,end]) => Boolean(sales.first && start && end >= sales.first && start <= sales.last));
-      const salesComplete = periods.map(([start,end]) => Boolean(sales.first && start && start >= sales.first && end <= sales.last));
-      const metrics = (key,index,id) => {
-        const row = sales.products[index].get(key);
-        const hasSales = salesAvailable[index];
+      const salesAvailable = salesComparison.periods.map(([start,end]) => Boolean(sales.first && start && end >= sales.first && start <= sales.last));
+      const metrics = (key,id,salesIndex,trafficIndex,funnelPeriodIndex) => {
+        const row = sales.products[salesIndex].get(key);
+        const hasSales = salesAvailable[salesIndex];
         const productIndex = keyIndex.get(key);
         const funnelIndex = funnelSource.indexById.get(id);
-        const counts = funnelIndex !== undefined && funnel[index].available
-          ? funnel[index].totals.get(funnelIndex) || [0,0,0,0] : [null,null,null,null];
+        const counts = funnelIndex !== undefined && funnel[funnelPeriodIndex].available
+          ? funnel[funnelPeriodIndex].totals.get(funnelIndex) || [0,0,0,0] : [null,null,null,null];
         const [views,cart,checkout,purchases] = counts;
         return {
           revenue:hasSales ? row?.revenue ?? 0 : null,
           orders:hasSales ? row?.orders.size ?? 0 : null,
           qty:hasSales ? row?.qty ?? 0 : null,
           aov:row ? adsRatio(row.revenue,row.orders.size) : null,
-          sessions:productIndex !== undefined && traffic[index].available ? traffic[index].totals.get(productIndex) ?? 0 : null,
+          sessions:productIndex !== undefined && traffic[trafficIndex].available ? traffic[trafficIndex].totals.get(productIndex) ?? 0 : null,
           views, cart, checkout, purchases,
           atcRate:adsRatio(cart,views),
           checkoutRate:adsRatio(checkout,cart),
@@ -5550,7 +5704,8 @@
         const name = titlesById.get(id) || salesTitle;
         const matches = [id, shopProductTitleKey(name), shopProductTitleKey(salesTitle), ...(aliasesById.get(id) || [])]
           .some(value => value.includes(query));
-        return matches ? [{name,id,...metrics(key,0,id),before:metrics(key,1,id)}] : [];
+        return matches ? [{name,id,...metrics(key,id,0,0,0),before:metrics(key,id,1,1,1),
+          compared:metrics(key,id,salesComparison.currentIndex,trafficComparison.currentIndex,funnelComparison.currentIndex)}] : [];
       });
       const table = 'shop-product-performance';
       const shopifyColumns = [['revenue','Doanh thu thuần',true],['orders','Số đơn'],['qty','Số lượng'],['aov','AOV sản phẩm',true]];
@@ -5569,19 +5724,20 @@
       const delta = (row,key) => {
         if (!prevFrom) return '';
         const isRate = rateKeys.has(key);
-        const comparable = key === 'sessions' ? traffic.every(t => t.complete)
-          : isRate || funnelColumns.some(([metric]) => metric===key) ? funnel.every(period => period.complete) : salesComplete.every(Boolean);
         const previous = row.before[key];
-        if (!comparable || row[key] === null || previous === null) return '<span class="text-slate-400" title="Thiếu dữ liệu đối chiếu">—</span>';
+        const value = row.compared[key];
+        if (value === null || previous === null) return '<span class="text-slate-400" title="Thiếu dữ liệu đối chiếu">—</span>';
         if (isRate) {
-          const difference = Math.round((row[key] - previous) * 1000) / 10;
+          const difference = Math.round((value - previous) * 1000) / 10;
           const color = difference > 0 ? 'text-emerald-600 dark:text-emerald-400' : difference < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500';
           return `<span class="text-[11px] font-semibold ${color}" title="Chênh lệch điểm phần trăm so với kỳ đối chiếu">${points.format(difference)} đpt</span>`;
         }
-        if (previous === 0 && row[key] > 0) return '<span class="text-[11px] text-slate-500">Kỳ trước 0</span>';
-        if (previous === 0 && row[key] === 0) return '<span class="text-[11px] text-slate-500">0%</span>';
-        return renderAdsDelta(adsRelativeDelta(row[key],previous));
+        if (previous === 0 && value > 0) return '<span class="text-[11px] text-slate-500">Kỳ trước 0</span>';
+        if (previous === 0 && value === 0) return '<span class="text-[11px] text-slate-500">0%</span>';
+        return renderAdsDelta(adsRelativeDelta(value,previous));
       };
+      const comparisonNotes = [['Shopify',salesComparison],['Sessions',trafficComparison],['Funnel',funnelComparison]]
+        .filter(([,comparison]) => comparison.note).map(([label,comparison]) => `${label} ${comparison.note}`);
       return `<section aria-labelledby="shop-perf-title" class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <header class="space-y-2 border-b border-slate-100 p-4 dark:border-slate-800">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -5596,10 +5752,8 @@
           </div>
           <p class="text-xs text-slate-500">Gộp theo Shopify Product ID khi xác định được. AOV sản phẩm = doanh thu thuần ÷ số đơn có sản phẩm. Sessions đếm phiên bắt đầu ở trang sản phẩm. View, Add to Cart, Checkout và Purchase của GA4 được tính theo item.</p>
           <p class="text-xs text-slate-500">${gaStart ? `Dữ liệu GA4 trong file ${gaStart} → ${gaEnd}. Dấu — ở Sessions là chưa ghép được trang sản phẩm hoặc kỳ chưa có dữ liệu.` : 'Chưa có báo cáo GA4 theo sản phẩm.'}
-            ${prevFrom && !salesComplete.every(Boolean) ? ' Shopify thiếu dữ liệu cho một phần kỳ đối chiếu.' : ''}
-            ${prevFrom && !traffic.every(t=>t.complete) ? ' % Sessions chỉ hiện khi GA4 có đủ ngày ở cả hai kỳ.' : ''}
-            ${funnel[0].available ? ` Funnel đang hiển thị ${funnel[0].first} → ${funnel[0].last} trong kỳ đã chọn.` : ' Kỳ này chưa có dữ liệu funnel GA4.'}
-            ${prevFrom && !funnel.every(period=>period.complete) ? ' % funnel chỉ hiện khi GA4 có đủ ngày ở cả hai kỳ.' : ''}</p>
+            ${funnel[0].available ? ` Funnel đang hiển thị ${funnel[0].first} → ${funnel[0].last} trong kỳ đã chọn.` : ' Kỳ này chưa có dữ liệu funnel GA4.'}</p>
+          ${comparisonNotes.length ? `<p class="text-xs text-slate-500">Kỳ tính tăng giảm khi thiếu dữ liệu · ${comparisonNotes.join(' · ')}</p>` : ''}
         </header>
         <div class="overflow-x-auto"><table class="w-full text-left text-xs">
           <thead class="bg-slate-50 text-slate-500 dark:bg-slate-800">
